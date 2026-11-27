@@ -283,3 +283,100 @@ try:
     _install()
 except Exception as _e:
     print(f"  [adapter] 설치 실패(무시): {_e}", file=sys.stderr)
+
+
+# ════════════════════════════════════════════════════════════
+# ★v69 KR 개별종목 일봉 «고정 경로» — 돌파 레이더(screen_plus.py)·스크린 백테스트가 이 두 함수만 쓴다.
+#   검증된 경로만 코드에 박는다(회차마다 소스를 고르지 않는다):
+#   ① 야후 v8(.KS/.KQ) 2년 일봉 — 과거 봉 = 정규장 공식 종가(2026-09·11 다음/네이버 정규장 체인과 일치 확인)
+#   ② ①이 비거나 실패 → FinanceDataReader(네이버) 일봉
+#   ③ 최신 세션 봉 → 다음 시세 API «regularTradePrice»(정규장 종가)와 대조·정정(regular_reconcile)
+#   ✗ 포털 일별 «종가»·tradePrice(NXT 시간외 최종가) — 쓰지 않는다
+#   ✗ fdr.StockListing(KRX 시세표)의 Close/Volume — 장중 스냅샷이 남아 있다. 시총 순위에만 쓴다
+#     (2026-11-27 17:45 실측 삼성전자: 야후 179,100 = 다음 regularTradePrice 179,100 · 다음 tradePrice(NXT) 179,200
+#      · 네이버 NXT 179,000 · KRX 시세표 178,500(스냅샷) — 야후·다음 정규장 두 소스 일치, SK하이닉스·한진칼도 일치)
+# ════════════════════════════════════════════════════════════
+def _tz_naive(df):
+    if df is None or df.empty:
+        return df
+    d = df.copy()
+    idx = pd.to_datetime(d.index)
+    if getattr(idx, "tz", None) is not None:
+        idx = idx.tz_localize(None)
+    d.index = idx.normalize()
+    d = d[~d.index.duplicated(keep="last")]
+    return d
+
+
+def kr_daily(sym, cut=None, rng="2y"):
+    """→ (DataFrame[Open,High,Low,Close,Volume] tz-naive, 'yahoo'|'naver') · cut(YYYY-MM-DD) 이하 봉만."""
+    df, how = None, None
+    try:
+        df = _tz_naive(_chart_raw(sym, rng, "1d"))
+        how = "yahoo"
+    except Exception:
+        df = None
+    if df is None or df.empty or len(df) < 30:
+        try:
+            import FinanceDataReader as fdr
+            start = (pd.Timestamp.today() - pd.Timedelta(days=760 if rng == "2y" else 1900)).strftime("%Y-%m-%d")
+            f = fdr.DataReader(str(sym).split(".")[0], start)
+            if f is not None and not f.empty:
+                df, how = _tz_naive(f), "naver"
+        except Exception:
+            pass
+    if df is None or df.empty:
+        return None, None
+    df = df[["Open", "High", "Low", "Close", "Volume"]].astype(float)
+    df = df[df["Close"] > 0]
+    if cut:
+        df = df[df.index <= pd.Timestamp(cut)]
+    return df, how
+
+
+_DAUM_H = {"User-Agent": _UA, "Referer": "https://finance.daum.net/domestic"}
+
+
+def daum_regular(code6):
+    """다음 시세 → {'date','close'(정규장 종가),'open','high','low','volume','status'} 또는 None."""
+    try:
+        req = urllib.request.Request(f"https://finance.daum.net/api/quotes/A{code6}?summary=false&changeStatistics=false", headers=_DAUM_H)
+        with urllib.request.urlopen(req, timeout=10) as r:
+            q = json.loads(r.read())
+    except Exception:
+        return None
+    st = str(q.get("marketStatus") or "")
+    px = q.get("regularTradePrice")
+    if not px and not q.get("afterMarketAvailable") and st not in ("OPEN", "PRE_MARKET"):
+        px = q.get("tradePrice")                     # NXT 미거래 종목 — 체결가 = 정규장 종가
+    if not px:
+        px = q.get("prevClosingPrice")               # 새 세션 시작 전후 — 정규장 종가는 prev 쪽(호출측이 날짜로 판단)
+    if not px or not q.get("date"):
+        return None
+    return {"date": str(q["date"])[:10], "close": float(px), "prev": float(q.get("prevClosingPrice") or 0),
+            "open": float(q.get("openingPrice") or px),
+            "high": float(q.get("highPrice") or px), "low": float(q.get("lowPrice") or px),
+            "volume": float(q.get("accTradeVolume") or 0), "status": st}
+
+
+def regular_reconcile(df, q, sess):
+    """세션 sess(YYYY-MM-DD) 봉을 다음 정규장 종가 q와 맞춘다 → (df, None|'fix'|'add'|'skip').
+       q['date'] == sess → regularTradePrice · q['date']가 sess 다음 세션(q['prev_session'] == sess) → prevClosingPrice."""
+    if q and q["date"] > sess and q.get("prev") and q.get("prev_session") == sess:
+        q = {**q, "date": sess, "close": q["prev"], "open": None}     # 다음 세션 시작 후 = prevClosingPrice가 sess 공식 종가
+    if not q or q["date"] != sess or df is None or df.empty:
+        return df, "skip"
+    ts = pd.Timestamp(sess)
+    if ts not in df.index:
+        if df.index[-1] < ts and q.get("open"):
+            row = {"Open": q["open"], "High": max(q["high"], q["close"]), "Low": min(q["low"], q["close"]),
+                   "Close": q["close"], "Volume": q["volume"]}
+            return pd.concat([df, pd.DataFrame([row], index=[ts])]).sort_index(), "add"
+        return df, "skip"
+    if abs(df.at[ts, "Close"] / q["close"] - 1) > 1e-6:
+        df = df.copy()
+        df.at[ts, "Close"] = q["close"]
+        df.at[ts, "High"] = max(df.at[ts, "High"], q["close"])
+        df.at[ts, "Low"] = min(df.at[ts, "Low"], q["close"])
+        return df, "fix"
+    return df, None

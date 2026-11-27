@@ -1083,6 +1083,10 @@ for _i, n in enumerate(D["enhance_us"]): enh_card(n, first=(_i == 0))
 
 # ★v60: ⑥-3 회귀형 되돌림 후보 코너 제거(사용자 요청)
 
+# ★v69 ⑦ 돌파 레이더 — 코스피 200 + 코스닥 200 · 4조건(거래량·구름대·상승률·전고점) · 전부 자동 계산(screen_plus.py → screen.json)
+import screen_html as _SH
+A(_SH.section(os.environ.get("YF_ASOF")))
+
 A(f'<table><caption class="corner-cap">(A) 수급 레이더 — 실측 순매매 ({M["asof"]} 확정)</caption><thead><tr>'
   '<th style="width:11%">주체</th><th style="width:14%">코스피 순매매</th><th style="width:14%">코스닥 순매매</th>'
   '<th style="width:13%">출처</th><th>해석 1줄</th></tr></thead><tbody>')

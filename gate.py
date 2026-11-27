@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-gate.py — PART 4 자가검증 게이트 G1~G10 자동 검사.
+gate.py — PART 4 자가검증 게이트 G1~G20 자동 검사. (★v69 G20 = ⑦ 돌파 레이더)
 이미지 육안 검사보다 빠르고 정확하다(2026-07-12: 육안으로 놓칠 뻔한 '차트 제목 고아' 2건을 잡아냄).
 실행: python3 gate.py <pdf파일>
 ※ pdftotext는 공백을 \\u0001로, 줄바꿈을 임의 삽입한다 → 공백 제거본(FJ)으로 대조한다.
@@ -394,6 +394,33 @@ k("G19", "해설 부록(R:R·ATR·RS·AVWAP 등 풀이)", hz("해설 부록") an
 _lg = " ".join((l.get("item") or "") for l in (_D.get("log8") or []))
 k("G19", "KR 개별종목 공식 종가 대조 §8", "공식 종가 대조" in _lg)
 k("G19", "수급 이중소스 대조 §8(다음×네이버)", "투자자별 수급 이중소스 대조" in _lg or "투자자별 수급" in _lg)
+
+# ── ★v69 G20: ⑦ 돌파 레이더(코스피 200 + 코스닥 200) — 실측·신선도·누락 0 ──────────
+import json as _j20, datetime as _dt20
+_m20 = re.search(r"(\d{4}-\d{2}-\d{2})", os.path.basename(PDF))
+_D20 = _m20.group(1) if _m20 else os.environ.get("YF_ASOF")
+try:
+    _S20 = _j20.load(open("screen.json", encoding="utf-8"))
+except Exception:
+    _S20 = None
+k("G20", "⑦ 돌파 레이더 페이지(A·B 표·조건 정의)", hz("⑦ 돌파 레이더") and hz("⑦-A 네 조건 모두 충족") and hz("⑦-B 세 조건 충족") and hz("최근 3거래일 모두 거래량"))
+k("G20", "screen.json 존재·기준일 일치", bool(_S20) and _S20.get("asof") == _D20, f"screen={(_S20 or {}).get('asof')} · 브리핑={_D20}")
+k("G20", "스크린 봉 기준일 = 브리핑 데이터 기준일", bool(_S20) and _S20.get("bars_through") == _D.get("asof"),
+  f"screen 봉 {(_S20 or {}).get('bars_through')} · data {_D.get('asof')}")
+_gen20 = (_S20 or {}).get("generated", "")[:10]
+k("G20", "스크린 신선도(오늘 생성 — 직전 회차 파일 재사용 금지)",
+  bool(_gen20) and (_dt20.date.today() - _dt20.date.fromisoformat(_gen20)).days <= 1, f"생성 {_gen20}")
+_fail20 = (_S20 or {}).get("fail") or ["screen.json 없음"]
+k("G20", "조회 실패 0종(전 종목 실측)", not (_S20 or {}).get("fail") and bool(_S20) and hz("조회 실패 0종"), f"{_fail20[:6]}" if (_S20 or {}).get("fail") or not _S20 else "")
+_u20 = sum(((_S20 or {}).get("universe") or {}).values())
+k("G20", "스캔 커버리지 ≥ 95%(신규 상장 이력 부족만 예외)", bool(_S20) and _u20 >= 390 and (_S20.get("scanned", 0) + len(_S20.get("short") or [])) >= _u20 and _S20.get("scanned", 0) >= 0.95 * _u20,
+  f"{(_S20 or {}).get('scanned')}/{_u20}")
+_src20 = (_S20 or {}).get("src") or {}
+k("G20", "최신 세션 정규장 종가 대조(다음 시세) ≥ 90%", (_src20.get("agree", 0) + _src20.get("fix", 0) + _src20.get("add", 0)) >= 0.9 * max(1, (_S20 or {}).get("scanned", 0)),
+  f"일치 {_src20.get('agree')} · 정정 {_src20.get('fix')} · 추가 {_src20.get('add')} · 불가 {_src20.get('skip')}")
+_nm20 = [r["name"] for r in ((_S20 or {}).get("tierA") or []) + ((_S20 or {}).get("tierB") or [])]
+_miss20 = [n for n in _nm20 if not hz(n)]
+k("G20", "A·B 해당 종목 전부 PDF 수록(누락 0)", bool(_S20) and not _miss20, f"누락 {_miss20[:6]}" if _miss20 else f"{len(_nm20)}종")
 
 bad = [r for r in R if not r[2]]
 for g, i, o, n in R:
