@@ -10,7 +10,7 @@ screen_plus.py — ★v69 «돌파 레이더» (코스피 시총 상위 200 + �
                  · 상승 돌파: 일봉 최근 5거래일 / 주봉 최근 2주 안에 아래→위로 넘어섬
                  · 돌파 임박: 아직 상단 아래지만 거리 3% 이내이고 이평선이 오르는 중(일 5봉 전 / 주 2봉 전보다 높음)
   ③ 상승률   — 전달 대비(21거래일 전 종가) +15% 이상  또는  전주 대비(5거래일 전 종가) +8% 이상
-  ④ 전고점   — 전고점 = 최근 250거래일 고가 최고치(최근 5거래일 제외)
+  ④ 전고점   — 전고점 = 최근 52주(달력) 고가 최고치(최근 5거래일 제외) — ★v69.1 사용자 지정
                  · 돌파 임박: 종가가 전고점 아래 5% 이내
                  · 돌파 직후: 최근 3거래일 안에 처음 넘어섬
   등급  A = ①②③④ 모두 · B = ① + (②③④ 중 2개). ①은 유동성 필터라 필수.
@@ -33,7 +33,7 @@ TOP_N = 200
 VOL_MIN = 250_000
 GAP_CLOUD = 0.03
 R1M, R1W = 0.15, 0.08
-HI_LOOK, HI_SKIP, HI_NEAR = 250, 5, 0.05
+HI_WEEKS, HI_SKIP, HI_NEAR, HI_MIN = 52, 5, 0.05, 60   # ★v69.1 전고점 = 최근 52주(달력) 고가 최고치 · 최근 5거래일 제외
 CROSS_D, CROSS_W = 5, 2
 UNIV_CACHE = os.path.join(HERE, "screen_universe.json")
 OUT = os.path.join(HERE, "screen.json")
@@ -47,7 +47,7 @@ COND_TXT = {
     "c1": f"최근 3거래일 모두 거래량 {VOL_MIN:,}주 이상",
     "c2": f"20일선(일봉) 또는 20주선(주봉)이 일목 구름 상단을 상승 돌파(일 {CROSS_D}일·주 {CROSS_W}주 이내) 또는 돌파 임박(상단 아래 {GAP_CLOUD:.0%} 이내·이평 상승 중)",
     "c3": f"전달 대비(21거래일 전) +{R1M:.0%} 이상 또는 전주 대비(5거래일 전) +{R1W:.0%} 이상",
-    "c4": f"전고점(최근 {HI_LOOK}거래일 고가 최고치, 최근 {HI_SKIP}일 제외) 아래 {HI_NEAR:.0%} 이내(돌파 임박) 또는 최근 3거래일 안 첫 돌파",
+    "c4": f"전고점(최근 {HI_WEEKS}주 고가 최고치, 최근 {HI_SKIP}거래일 제외) 아래 {HI_NEAR:.0%} 이내(돌파 임박) 또는 최근 3거래일 안 첫 돌파",
 }
 
 
@@ -118,6 +118,19 @@ def _cloud_state(ma, ctop, ncross, slope_n):
     return st, gap
 
 
+def prior_high(h):
+    """각 날짜 t의 전고점 = [t − 52주, t − 5거래일] 구간 고가 최고치(달력 52주). 이력이 HI_MIN봉 미만이면 NaN."""
+    idx = pd.DatetimeIndex(h.index)
+    v = h.to_numpy(dtype=float)
+    start = idx.searchsorted(idx - pd.Timedelta(weeks=HI_WEEKS), side="left")
+    out = np.full(len(v), np.nan)
+    for t in range(len(v)):
+        e = t - HI_SKIP + 1
+        if t + 1 >= HI_MIN and e > start[t]:
+            out[t] = np.nanmax(v[start[t]:e])
+    return pd.Series(out, index=h.index)
+
+
 def daily_frame(df):
     """일봉 → 조건 컬럼 DataFrame(각 행 = 그 날 종가 기준 판정)."""
     c, h, v = df["Close"].astype(float), df["High"].astype(float), df["Volume"].astype(float)
@@ -128,7 +141,7 @@ def daily_frame(df):
     st_d, gap_d = _cloud_state(ma20, ctop, CROSS_D, 5)
     r1m = c / c.shift(21) - 1
     r1w = c / c.shift(5) - 1
-    hi = h.shift(HI_SKIP).rolling(HI_LOOK - HI_SKIP, min_periods=60).max()
+    hi = prior_high(h)
     near_hi = hi.notna() & (c < hi) & (c >= hi * (1 - HI_NEAR))
     brk_hi = hi.notna() & (c >= hi) & (c.shift(3) < hi)
     st_h = pd.Series("", index=c.index, dtype=object)
