@@ -28,8 +28,8 @@ import lib_ind as L
 
 WEEK_K = 30         # 시장별 주봉 통과 상한
 W_MIN = 20          # 주봉 통과 최소 점수
-CAND_K = 8          # 시장별 판독 후보 수(주봉·일봉 차트 이미지 생성 대상)
-PICK_N = 3          # 시장별 최종 선정 수(판독 에이전트)
+CAND_K = 10         # 시장별 판독 후보 수(주봉·일봉 차트 이미지 생성 대상) ★v71 8→10(선정 5종 + 교체 후보)
+PICK_N = 5          # 시장별 최종 선정 수(판독 에이전트) ★v71 3→5(국장 7년 무손실 연도·미장 낙폭 축소 — backtest/enh_trend·enh_final)
 
 TF = {
     "d": dict(u="일", bar="봉", piv=5, fresh=5, cross_n=10, gc_mid_n=15, hi_long=120, hi_short=60, pat=120, sep=10,
@@ -453,7 +453,70 @@ def _plan(C, atr, m, above, hi252=None):
 #   차트 신호(주봉·일봉 감지기)는 판독·카드의 «맥락»으로 쓰고, 선정·진입 지연에는 쓰지 않는다(효과 미검증).
 # ══════════════════════════════════════════════════════════════════════════
 WATCH_K = 10        # 관찰 목록(버퍼 경계) — 보유·선정 종목이 이 안에 있으면 유지
-EMERGENCY = 0.25    # 비상 손절(진입가 −25%) — 그 이상 좁은 손절은 백테스트에서 수익을 깎았다
+EMERGENCY = 0.25    # (구버전 호환) 미장 비상 손절
+EMERGENCY_MK = {"kr": 0.15, "us": 0.25}   # ★v71 비상 손절 — 국장 −15%(신호 방식은 실패 시 빨리 무너져 좁은 손절이 유리) · 미장 −25%
+SIG5 = [("s_hi", "52주 신고가·전고점 접근/돌파"), ("s_cloud", "20일·20주선 구름 돌파/구름 안(이평 상승)"), ("s_gc", "20×60선 골든크로스/임박"),
+        ("s_px", "캔들 구름 상단 돌파/임박"), ("macd_gc", "일봉 MACD 골든크로스")]
+SIG_MIN = 2         # ★v71 국장 — 5신호 중 최소 개수
+
+
+def em(mk):
+    return EMERGENCY_MK.get(mk, EMERGENCY)
+
+
+def _sig_tf(df, cross_n, near_n, slope_n, hi=True):
+    """★v71 한 시간축(일봉/주봉)의 신호 — 강약 구분 없이 «해당하면 1». backtest/enh_signal.py와 같은 정의."""
+    c, h = df["Close"].astype(float), df["High"].astype(float)
+    ma20, ma60 = c.rolling(20).mean(), c.rolling(60).mean()
+    _, _, sa, sb = L.ichimoku_raw(df); a, b = L.cloud_at_today(sa, sb)
+    ct = pd.concat([a, b], axis=1).max(axis=1, skipna=False); cb = pd.concat([a, b], axis=1).min(axis=1, skipna=False)
+    up20 = ma20 > ma20.shift(slope_n)
+    def crossed(x, lvl, n):
+        ab = (x > lvl) & lvl.notna() & x.notna()
+        be = ((x <= lvl) & lvl.notna() & x.notna()).astype(float)
+        return ab & (be.shift(1).rolling(n, min_periods=1).max() > 0)
+    out = {"s_cloud": bool((((crossed(ma20, ct, cross_n)) | ((ma20 <= ct) & (ma20 >= cb))) & up20).iloc[-1]),
+           "s_gc": bool(((crossed(ma20, ma60, cross_n) | ((ma20 < ma60) & (ma20 >= ma60 * 0.98))) & up20).iloc[-1]),
+           "s_px": bool((crossed(c, ct, near_n) | ((c <= ct) & (c >= ct * 0.97) & (c >= cb))).iloc[-1])}
+    if hi:
+        hi52 = h.rolling(252, min_periods=120).max()
+        new5 = ((h >= hi52) & hi52.notna()).astype(float).rolling(5, min_periods=1).max() > 0
+        prior = h.shift(5).rolling(247, min_periods=60).max()
+        near = prior.notna() & (((c < prior) & (c >= prior * 0.95)) | ((c >= prior) & (c.shift(3) < prior)))
+        out["s_hi"] = bool((new5 | near).iloc[-1])
+    return out
+
+
+def _ref_tf(df, n_recent):
+    """★v71 참고 신호(점수 미반영) — 볼린저·MACD 상태."""
+    c = df["Close"].astype(float)
+    mid = c.rolling(20).mean(); sd = c.rolling(20).std(); up, lo = mid + 2 * sd, mid - 2 * sd
+    bw = (up - lo) / mid
+    sq = bw <= bw.rolling(120 if n_recent > 2 else 52, min_periods=40).quantile(0.2)
+    brk = (c > up) & (c.shift(1) <= up.shift(1))
+    e12, e26 = c.ewm(span=12, adjust=False).mean(), c.ewm(span=26, adjust=False).mean()
+    m = e12 - e26; s = m.ewm(span=9, adjust=False).mean(); hh = m - s
+    rec = lambda x: bool(x.astype(float).rolling(n_recent, min_periods=1).max().iloc[-1] > 0)
+    return {"bb_sq": rec(brk & sq.shift(1).fillna(False).astype(bool)), "bb_up": rec(c > up),
+            "bb_mid": bool(((c > mid) & (mid > mid.shift(2))).iloc[-1]),
+            "macd_gc": rec((m > s) & (m.shift(1) <= s.shift(1))), "macd_up": bool(((m > s) & (hh > hh.shift(1))).iloc[-1])}
+
+
+def sig_last(df):
+    """★v71 기준일(마지막 봉) 신호 5종 + 추세 확인 + 참고 신호."""
+    d = df.dropna(subset=["Close"])
+    w = to_weekly(d)
+    sd, sw = _sig_tf(d, 5, 3, 5, hi=True), _sig_tf(w, 2, 1, 2, hi=False)
+    rd, rw = _ref_tf(d, 5), _ref_tf(w, 2)
+    c = d["Close"].astype(float); ma20 = c.rolling(20).mean()
+    out = {"s_hi": sd["s_hi"], "macd_gc": rd["macd_gc"]}
+    for k in ("s_cloud", "s_gc", "s_px"):
+        out[k] = sd[k] or sw[k]; out[k + "_d"], out[k + "_w"] = sd[k], sw[k]
+    out["nsig"] = sum(int(out[k]) for k, _ in SIG5)
+    out["up20"] = bool(ma20.iloc[-1] > ma20.iloc[-6]); out["c20"] = bool(c.iloc[-1] >= ma20.iloc[-1])
+    out["ref"] = {"일봉 볼린저 스퀴즈 후 상단 돌파": rd["bb_sq"], "주봉 볼린저 상단 돌파": rw["bb_up"], "주봉 볼린저 중심선 위·상승": rw["bb_mid"],
+                  "주봉 MACD 골든크로스": rw["macd_gc"], "주봉 MACD 시그널 위·히스토그램 증가": rw["macd_up"]}
+    return out
 
 
 def mom_features(df):
@@ -486,6 +549,15 @@ def weekly_flags(wk):
             "cloud_top": float(max(ca, cb)) if np.isfinite(ca) and np.isfinite(cb) else None}
 
 
+def passes_v71(f, sg, mk):
+    """★v71 필터 — 공통: 종가>200일선 · 50일선>200일선 / 국장 추가(추세 확인): 20일선 상승 · 종가≥20일선.
+       미장은 추세 확인을 넣지 않는다(백테스트: 강한 모멘텀 종목의 20일선 아래 눌림 매수가 수익의 핵심 — 넣으면 연 +45%→+19%)."""
+    chk = {"200일선 위": f["a200"], "50일선>200일선": f["g50_200"]}
+    if mk == "kr":
+        chk["20일선 상승"] = sg["up20"]; chk["종가≥20일선"] = sg["c20"]
+    return all(chk.values()), chk
+
+
 def passes(f, wf):
     """1단계 필터 — 하나라도 어기면 «차트 망가짐»(관찰 제외). wf = weekly_flags(). 반환 (통과 여부, 항목별 결과)."""
     wf = wf or {}
@@ -494,7 +566,7 @@ def passes(f, wf):
     return all(chk.values()), chk
 
 
-def scan(pool, getdf, exclude=(), k=CAND_K, prev=None, force=None):
+def scan(pool, getdf, exclude=(), k=CAND_K, prev=None, force=None, mk=None):
     """★v65 1단계 필터(주봉·장기 이평) → 2단계 합성 모멘텀 순위 → 관찰 목록·기본 선정.
        prev = 보유 장부 이름 목록(버퍼 유지용) · force = 순위·필터와 무관하게 출력에 넣을 이름(점검일 사이 보유 유지용).
        반환 dict는 fetch_all·facts·build가 쓴다."""
@@ -511,12 +583,18 @@ def scan(pool, getdf, exclude=(), k=CAND_K, prev=None, force=None):
                 continue
             wk = to_weekly(d)
             wf = weekly_flags(wk)
+            sg = sig_last(d) if mk else None
         except Exception:
             continue
         if not wf:
             continue
-        ok, chk = passes(f, wf)
-        rows.append({"name": nm, "ticker": x["ticker"], "_d": d, "_wk": wk, "f": f, "wf": wf, "ok": ok, "chk": chk,
+        if mk:                                       # ★v71 시장별 규칙
+            ok, chk = passes_v71(f, sg, mk)
+            if mk == "kr" and sg["nsig"] < SIG_MIN:
+                ok = False; chk = {**chk, f"신호 {SIG_MIN}개 이상": False}
+        else:
+            ok, chk = passes(f, wf)
+        rows.append({"name": nm, "ticker": x["ticker"], "_d": d, "_wk": wk, "f": f, "wf": wf, "ok": ok, "chk": chk, "sg": sg,
                      "w_partial": wk.attrs.get("partial"), "w_last": wk.index[-1].strftime("%Y-%m-%d")})
     n_scanned = len([n for n in pool if n not in exclude])
     if not rows:
@@ -525,7 +603,8 @@ def scan(pool, getdf, exclude=(), k=CAND_K, prev=None, force=None):
     R["comp"] = (R.mom12_1.rank(pct=True) + R.mom6_1.rank(pct=True) + R.slope126.rank(pct=True)) / 3
     for j, r in enumerate(rows):
         r["comp"] = float(R.comp.iloc[j])
-    passed = sorted([r for r in rows if r["ok"]], key=lambda z: -z["comp"])
+        r["key"] = (r["sg"]["nsig"] + r["comp"] * 0.99) if mk == "kr" else r["comp"]   # ★v71 국장 = 신호 개수 순(동점 모멘텀) · 미장 = 모멘텀
+    passed = sorted([r for r in rows if r["ok"]], key=lambda z: -z["key"])
     for rank_, r in enumerate(passed, 1):
         r["rank"] = rank_
     watch = passed[:max(WATCH_K, k)]
@@ -547,8 +626,9 @@ def scan(pool, getdf, exclude=(), k=CAND_K, prev=None, force=None):
         rd = rd or {"score": 0, "sig": [], "main": None, "levels": {}, "plan": None, "bars_since": None}
         lw = r["rw"]["levels"]; f = r["f"]
         # 관리선 = 필터가 깨지는 가격(200일선·주봉 구름 상단 중 높은 쪽) · 비상 손절 −25%
-        guard = max(f["ma200"], r["wf"].get("cloud_top") or 0)
-        stop = max(guard, f["close"] * (1 - EMERGENCY)) if guard < f["close"] else f["close"] * (1 - EMERGENCY)
+        guard = f["ma200"] if mk else max(f["ma200"], r["wf"].get("cloud_top") or 0)   # ★v71 관리선 = 200일선(필터가 깨지는 가격)
+        _em = em(mk) if mk else EMERGENCY
+        stop = max(guard, f["close"] * (1 - _em)) if guard < f["close"] else f["close"] * (1 - _em)
         tgt_c = sorted([t for t in (rd["levels"].get("swing_hi_above") or []) + (lw.get("swing_hi_above") or []) if t > f["close"] * 1.05])
         risk = f["close"] - stop
         # 참고 목표 — 매도는 목표가가 아니라 «순위·필터»로 한다. 차트 저항 중 2R 이상이 없으면 진입가 + 2×위험폭(2R).
@@ -557,11 +637,14 @@ def scan(pool, getdf, exclude=(), k=CAND_K, prev=None, force=None):
         tgt = tgt or f["close"] + 2 * risk
         plan = {"entry": f["close"], "stop": float(stop), "target": float(tgt), "guard": float(guard), "tbasis": tbasis,
                 "rr": float((tgt - f["close"]) / risk) if risk > 0 else 0.0, "basis": "다음 거래일 진입 · 관리선/비상 손절"}
+        _sg = r.get("sg") or {}
         out.append({"name": r["name"], "ticker": r["ticker"], "rank": r.get("rank"), "score": round(r["comp"] * 100, 1),
+                    "nsig": _sg.get("nsig"), "sig5": {k_: bool(_sg.get(k_)) for k_, _ in SIG5} if _sg else {}, "ref": _sg.get("ref") or {},
+                    "trend": {"20일선 상승": _sg.get("up20"), "종가≥20일선": _sg.get("c20")} if _sg else {},
                     "comp": r["comp"], "mom12_1": f["mom12_1"], "mom6_1": f["mom6_1"], "slope126": f["slope126"],
                     "chk": r["chk"], "default": r["name"] in default, "kept": r["name"] in kept,
                     "wscore": r["rw"]["score"], "dscore": rd["score"], "main_w": r["rw"]["main"], "main_d": rd["main"],
-                    "main": (f"모멘텀 {r['rank']}위" if r.get("rank") else "순위 밖(필터 미통과)") + f" · 주봉 «{r['rw']['main'] or '신호 없음'}»",
+                    "main": ((f"신호 {_sg.get('nsig')}/5 · {r['rank']}위" if mk == "kr" else f"모멘텀 {r['rank']}위") if r.get("rank") else "순위 밖(필터 미통과)") + f" · 주봉 «{r['rw']['main'] or '신호 없음'}»",
                     "sig_w": r["rw"]["sig"], "sig_d": rd["sig"], "sig": rd["sig"],
                     "levels_w": lw, "levels": rd["levels"], "plan": plan, "bars_since": rd["bars_since"],
                     "w_partial": r["w_partial"], "w_last": r["w_last"]})
@@ -573,5 +656,5 @@ def scan(pool, getdf, exclude=(), k=CAND_K, prev=None, force=None):
         r.pop("_d", None); r.pop("_wk", None)
     return {"all": out, "cand": cand, "week": week, "default": default, "kept": kept,
             "n_scanned": n_scanned, "n_pass": len(passed),
-            "rank": [{"name": r["name"], "ticker": r["ticker"], "rank": r["rank"], "score": round(r["comp"] * 100, 1)}
-                     for r in passed[:20]]}
+            "rank": [{"name": r["name"], "ticker": r["ticker"], "rank": r["rank"], "score": round(r["comp"] * 100, 1),
+                      "nsig": (r.get("sg") or {}).get("nsig")} for r in passed[:20]]}

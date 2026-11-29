@@ -97,7 +97,8 @@ json.dump(D, open("data.json", "w", encoding="utf-8"), ensure_ascii=False, inden
 ME = {"screen_read": P["screen_read"], "enhance": {}}
 for nm, q in CP.items():
     ME["enhance"][nm] = {
-        "select": (f"<b>★v65 선정</b> — 차트 망가짐 필터 통과 · 합성 모멘텀 <b class=\"vg\">{q['rank']}위</b>(합성 {q['chart_score']:g})"
+        "select": (f"<b>★v71 선정</b> — " + ("필터·추세 확인 통과 · 5신호 순위" if nm in (D.get("kr") or {}) else "필터 통과 · 합성 모멘텀 순위")
+                   + f" <b class=\"vg\">{q['rank']}위</b>(합성 모멘텀 {q['chart_score']:g})"
                    + (" · <b>기본 선정</b>" if q["default"] else f" · <b>판독 교체</b>({q['override']})")
                    + f" — 판독: <b>{q['pattern']}</b>(근거는 아래 «차트 판독» 표)."),
         "read": f"<b>진입 트리거</b> — {q['trigger']}<br><b>무효화</b> — {q['invalid']}",

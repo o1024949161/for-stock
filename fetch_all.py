@@ -94,7 +94,7 @@ def prefetch(tickers, per="2y", chunk=50):
             try:
                 d = bulk[t] if len(part) > 1 else bulk
                 d = d.dropna(subset=["Close"])
-                if str(t).endswith(".KS"):
+                if str(t).endswith((".KS", ".KQ")):       # ★v70 코스닥 보유 종목도 공식 종가 대조
                     d = _apply_official(t, d.copy())
                 if len(d) > 120:
                     PREFETCH[t] = d
@@ -154,7 +154,7 @@ def hist(t, per="2y", _tries=3):
     d = d[~d.index.duplicated()].dropna(subset=["Close"])
     d = _fill_lagging_session(t, d)
     d = lib_idx.reconcile(t, d, FIXLOG, ASOF_PIN)
-    if str(t).endswith(".KS"):
+    if str(t).endswith((".KS", ".KQ")):
         d = _apply_official(t, d.copy())
     if ASOF_PIN:
         d = _pin_cut(d, t)
@@ -340,7 +340,7 @@ def analyze(name, tk, bench20, bench_close=None):
     sc, on, det = signals19(d, bench20)
     dual = dual_score(d, bench_close, on) if bench_close is not None else None
     _pm = pick_metrics(d)
-    _mk = "KR" if tk.endswith(".KS") else "US"
+    _mk = "KR" if tk.endswith((".KS", ".KQ")) else "US"
     _edge = expected_edge(dual)
     _pgate = enh_gate(dual, _pm, market=_mk)
     ub, mb, lb, _ = boll(c); r = rsi(c); a = atr(d)
@@ -562,17 +562,58 @@ for _pn, _pp in getattr(C, "POSITIONS", {}).items():
     _HELD_TK.update(getattr(C, "EXCLUDE_ALIAS", {}).get(_t, ()))
 def _auto_excl(pool):
     return {n for n, x in pool.items() if n in C.POSITIONS or x.get("ticker") in _HELD_TK}
-for _mk, _pool in (("kr", OUT["kr"]), ("us", OUT["us"])):
-    _ex = _auto_excl(_pool)
+# ★v71 넓은 후보 풀(선정 스캔 전용) — 국장 코스피+코스닥 거래량 20만·주가 1,000원·거래대금 10억 · 미장 거래대금 상위 300.
+#   분석 유니버스(OUT["kr"/"us"], 시총 150+150)는 그대로 두고, 관찰 목록에 든 종목만 analyze()로 추가한다.
+_WLOG = []
+try:
+    _WKR = _UNI.kr_wide(_asof_s, getattr(C, "KR_POOL", None), _WLOG)
+except Exception as _e:
+    _WKR = {n: {"ticker": x["ticker"], "close": x["close"]} for n, x in OUT["kr"].items()}
+    _WLOG.append(f"국장 넓은 풀 실패({_e}) → 시총 150 유니버스로 대체")
+try:
+    _WUS = _UNI.us_wide(getattr(C, "UNIVERSE_N_US_POOL", 300), _WLOG)
+except Exception as _e:
+    _WUS = {n: {"ticker": x["ticker"]} for n, x in OUT["us"].items()}
+    _WLOG.append(f"미장 넓은 풀 실패({_e}) → 시총 150 유니버스로 대체")
+for _l in _WLOG:
+    print("   ·", _l)
+OUT["log8"].append({"item": "★v71 강화 카드 후보 풀", "kind": "해결" if _WKR and _WUS else "경고", "detail": " · ".join(_WLOG)})
+def _getdf_kr(t):
+    return Y_ADP.kr_daily(t, cut=_asof_s)[0]
+def _getdf_us(t):
+    return Y_ADP._tz_naive(Y_ADP._chart(t, "2y", "1d"))
+import yf_adapter as Y_ADP
+_NAME2TK = {**{n: x["ticker"] for n, x in OUT["kr"].items()}, **{n: x["ticker"] for n, x in OUT["us"].items()},
+            **{p["name"]: p.get("ticker") for r_ in (_BS.get("rounds") or []) for p in (r_.get("picks") or []) if p.get("ticker")}}
+for _mk, _pool, _wide in (("kr", OUT["kr"], _WKR), ("us", OUT["us"], _WUS)):
+    _wide = dict(_wide)
+    _ex = _auto_excl(_wide) | _auto_excl(_pool)      # ★v71 넓은 풀 + 분석 유니버스 양쪽의 보유 종목(ETF처럼 넓은 풀에 없는 보유도 표기)
     try:
         _bk = _BOOK.get(_mk) or {}
-        _held = [p for p in (_bk.get("picks") or []) if p.get("name") in _pool] or \
-                [{"name": p["name"], "entry": p.get("entry") or p.get("close"), "entry_date": None} for p in _BSP if p.get("mk") == _mk and p.get("name") in _pool]
+        _held = [p for p in (_bk.get("picks") or [])] or \
+                [{"name": p["name"], "entry": p.get("entry") or p.get("close"), "entry_date": None} for p in _BSP if p.get("mk") == _mk]
+        for p in _held:                              # ★v71 장부 종목이 넓은 풀에서 빠졌어도 점검·손절 판정을 위해 넣는다
+            if p["name"] not in _wide and _NAME2TK.get(p["name"]):
+                _wide[p["name"]] = {"ticker": _NAME2TK[p["name"]]}
+        _held = [p for p in _held if p["name"] in _wide]
+        _rule_new = (_BOOK.get("rule") != "v71")      # ★v71 규칙이 바뀐 첫 회차 = 점검일(옛 규칙 장부는 승계하지 않는다)
+        if _rule_new:
+            _held = []
         _held = [p for p in _held if p["name"] not in _ex]   # ★v68 장부 종목을 실제로 매수(보유)하면 장부에서 빼고 다음 순위로 채운다
         _last = _bk.get("rebal_date")
-        _due = (not _last) or (_asof_d - _dtb.date.fromisoformat(_last)).days >= _RW * 7 - 3
+        _due = _rule_new or (not _last) or (_asof_d - _dtb.date.fromisoformat(_last)).days >= _RW * 7 - 3
         _prev = [p["name"] for p in _held]
-        _R = CPK.scan(_pool, lambda t: hist(t), exclude=_ex, k=CPK.CAND_K, prev=_prev, force=([] if _due else _prev))
+        _R = CPK.scan(_wide, _getdf_kr if _mk == "kr" else _getdf_us, exclude=_ex, k=CPK.CAND_K, prev=_prev,
+                      force=([] if _due else _prev), mk=_mk)
+        # ★v71 관찰 목록·판독 후보에 든 종목은 카드·차트에 필요한 전체 분석을 붙인다(분석 유니버스 밖이면 새로 analyze)
+        for _r in _R["all"]:
+            if _r["name"] not in _pool:
+                _x = analyze(_r["name"], _r["ticker"], ks_r20 if _mk == "kr" else spx_r20, (ks if _mk == "kr" else spx)["Close"])
+                if _x:
+                    _x.setdefault("group", (UMETA.get(_r["ticker"]) or {}).get("sector", "—") if isinstance(UMETA, dict) else "—")
+                    _pool[_r["name"]] = _x
+        _R["all"] = [r for r in _R["all"] if r["name"] in _pool]
+        _R["cand"] = [r for r in _R["cand"] if r["name"] in _pool]
         _stopped = []
         _on = _REG[_mk]["on"] if _due else _bk.get("on", True)
         if _due:
@@ -580,8 +621,8 @@ for _mk, _pool in (("kr", OUT["kr"]), ("us", OUT["us"])):
         else:
             _default, _mode, _rdate = [], "유지", _last
             for p in _held:
-                _c = _pool[p["name"]]["close"]
-                if p.get("entry") and _c <= p["entry"] * (1 - CPK.EMERGENCY):
+                _c = (_pool.get(p["name"]) or {}).get("close") or float(( _getdf_kr if _mk == "kr" else _getdf_us)(_wide[p["name"]]["ticker"])["Close"].iloc[-1])
+                if p.get("entry") and _c <= p["entry"] * (1 - CPK.em(_mk)):
                     _stopped.append({"name": p["name"], "entry": p["entry"], "close": _c})
                 else:
                     _default.append(p["name"])
@@ -599,9 +640,9 @@ for _mk, _pool in (("kr", OUT["kr"]), ("us", OUT["us"])):
                                  "mode": _mode, "rebal_date": _rdate, "next_rebal": _next, "rebal_weeks": _RW,
                                  "on": bool(_on), "regime": _REG[_mk],
                                  "stopped": _stopped, "n_scanned": _R["n_scanned"], "n_pass": _R["n_pass"],
-                                 "pool_n": len(_pool), "excluded": sorted(_ex)}
+                                 "pool_n": len(_wide), "excluded": sorted(_ex), "stop_pct": CPK.em(_mk)}
         for _r in _R["all"]:
-            _pool[_r["name"]]["chart"] = {k: _r[k] for k in ("score", "rank", "comp", "mom12_1", "mom6_1", "slope126", "chk",
+            _pool[_r["name"]]["chart"] = {k: _r.get(k) for k in ("score", "rank", "comp", "mom12_1", "mom6_1", "slope126", "chk", "nsig", "sig5", "ref", "trend",
                                                              "wscore", "dscore", "main", "main_w", "main_d",
                                                              "sig", "sig_w", "sig_d", "levels_w", "plan", "bars_since",
                                                              "w_partial", "w_last")}
@@ -609,7 +650,7 @@ for _mk, _pool in (("kr", OUT["kr"]), ("us", OUT["us"])):
     except Exception as _e:
         OUT["chartscan"][_mk] = {"cand": [], "rank": [], "week": [], "default": [], "kept": [], "prev": [], "held": [],
                                  "mode": "오류", "rebal_date": None, "next_rebal": None, "rebal_weeks": _RW, "stopped": [],
-                                 "n_scanned": 0, "n_pass": 0, "err": str(_e), "pool_n": len(_pool), "excluded": sorted(_ex)}
+                                 "n_scanned": 0, "n_pass": 0, "err": str(_e), "pool_n": len(_wide), "excluded": sorted(_ex)}
         OUT["log8"].append({"item": f"선정 스캔({_mk})", "kind": "실패", "detail": str(_e)})
 OUT["enhance_kr"] = list(OUT["chartscan"]["kr"]["default"])
 OUT["enhance_us"] = list(OUT["chartscan"]["us"]["default"])
@@ -661,7 +702,7 @@ except Exception as e:
     OUT["enhance_meta"] = {"err": str(e)}
     OUT["log8"].append({"item": "강화 후보 분산 효과", "kind": "실패", "detail": str(e)})
 
-print("■ ★v65 선정 — 차트 망가짐 필터 → 합성 모멘텀 순위 (최종 3+3은 판독 에이전트가 기본 선정을 확인):")
+print("■ ★v71 선정 — 국장 필터·추세 확인 → 5신호 개수 순 / 미장 필터 → 합성 모멘텀 순위 (최종 5+5는 판독 에이전트가 기본 선정을 확인):")
 for _mk, _lab in (("kr", "국내"), ("us", "미국")):
     _cs = OUT["chartscan"][_mk]
     print(f"   {_lab}: 스캔 {_cs['n_scanned']}종 · 필터 통과 {_cs['n_pass']}종 · {_cs.get('mode')}(점검일 {_cs.get('rebal_date')} → 다음 {_cs.get('next_rebal')}) · 기본 선정 {_cs['default']} (유지 {_cs['kept']}) · 비상 손절 {[x['name'] for x in _cs.get('stopped', [])]}")

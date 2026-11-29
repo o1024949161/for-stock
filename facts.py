@@ -131,7 +131,7 @@ if _extra:
         P(f"- {n}: {fm(x['close'])} ({x['chg']:+.2f}%) · 20일 {x['vs_ma20']:+.1f}% · 60일 {x['vs_ma60']:+.1f}% · RSI {x['rsi']:.0f} · RS {x.get('rs_pct')} · "
           f"컨센 {fm(st.get('target_mean') or 0)} · 규칙 {rule}(초록{ng}/빨강{nr})")
 P("")
-P("## 7. 강화 카드 후보(★v65 차트 망가짐 필터 → 합성 모멘텀 순위) — 최종 국내 3 + 미국 3은 차트 판독 에이전트가 기본 선정을 확인(작성자 서술 불필요)")
+P("## 7. 강화 카드 후보(★v71 국장 필터·추세 확인 → 5신호 개수 순 / 미장 필터 → 합성 모멘텀) — 최종 국내 5 + 미국 5는 차트 판독 에이전트가 기본 선정을 확인(작성자 서술 불필요)")
 for mk in ("kr", "us"):
     cs = (D.get("chartscan") or {}).get(mk) or {}
     P(f"- [{mk}] 스캔 {cs.get('n_scanned')}종 · 필터 통과 {cs.get('n_pass')}종 · 기본 선정 {', '.join(cs.get('default', []))} · 관찰: " +
@@ -139,19 +139,22 @@ for mk in ("kr", "us"):
 P("")
 
 # ★v65 판독 에이전트 입력 — chart_cand.md
+import chart_pick as CP
 def _fm(t, v):
-    return "—" if v is None else (f"{v:,.0f}" if t.endswith(".KS") else f"{v:,.2f}")
+    return "—" if v is None else (f"{v:,.0f}" if t.endswith((".KS", ".KQ")) else f"{v:,.2f}")
 CC = ["# 차트 판독 후보 — 기준일 " + D["asof"] + " (국장) · 간밤 미국장 반영",
-      "선정 규칙(★v65, 백테스트 채택): ① 차트 망가짐 필터 — 종가>200일선 · 50일선>200일선 · 주봉 60주선 아래 하락 아님 · 주봉 구름 위(양운)",
-      "② 순위 — 합성 모멘텀 = 12-1개월 수익·6-1개월 수익·6개월 추세 기울기의 시장 내 백분위 평균. 관찰 목록 = 상위 10.",
-      "③ 기본 선정 = 지난 회차 선정 중 아직 10위 안(유지) + 나머지는 순위대로 3종. ④ 진입 = 다음 거래일(눌림·돌파 대기는 백테스트에서 손해).",
-      f"⑤ 보유 관리 = {getattr(C, 'REBAL_WEEKS', 4)}주마다 점검일에만 교체(순위 10위 밖 또는 필터 이탈) · 사이에는 비상 손절만 · 비상 손절 진입가 −25% · 관리선 = 필터가 깨지는 가격(200일선·주봉 구름 상단 중 높은 쪽).",
+      "선정 규칙(★v71, 백테스트 채택 — backtest/enh_signal·enh_trend·enh_final):",
+      "① 후보 풀 — 국장: 코스피+코스닥 20일 평균 거래량 20만 주·주가 1,000원·거래대금 10억 이상(관리·투자주의환기·보유 제외) / 미장: 거래대금 상위 300(보유 제외)",
+      "② 필터 — 공통: 종가>200일선 · 50일선>200일선 / 국장 추가(추세 확인): 20일선 상승(5일 전보다 높음) · 종가≥20일선",
+      "③ 순위 — 국장: 5신호(52주 신고가·전고점 접근/돌파 · 20일/20주선 구름 돌파 또는 구름 안(이평 상승) · 20×60선 골든크로스/임박 · 캔들 구름 돌파/임박 · 일봉 MACD 골든크로스) 중 2개 이상, 개수 많은 순(동점 합성 모멘텀) / 미장: 합성 모멘텀(12-1·6-1개월·6개월 기울기 백분위 평균)",
+      f"④ 기본 선정 = 지난 회차 선정 중 아직 10위 안(유지) + 나머지는 순위대로 {CP.PICK_N}종 · 진입 = 다음 거래일 · ⑤ 보유 관리 = {getattr(C, 'REBAL_WEEKS', 4)}주마다 점검일에만 교체 · 사이에는 비상 손절만(국장 −15% · 미장 −25%) · 관리선 = 200일선.",
+      "※ 미장은 20일선 아래 «눌림»도 선정된다(백테스트: 강한 모멘텀의 눌림 매수가 수익의 핵심) — 망가짐(주봉 H&S·쌍봉 이탈·갭 붕괴)만 교체 사유.",
       "숫자는 data.json 실측이다. 판독은 기본 선정이 «차트상 명백히 망가졌는지»만 확인하고, 교체하면 사유를 적는다.", ""]
 for mk, lab in (("kr", "국내"), ("us", "미국")):
     cs = (D.get("chartscan") or {}).get(mk) or {}
     CC.append(f"## {lab} — 이번 회차 «{cs.get('mode')}»(점검 {cs.get('rebal_weeks')}주 · 마지막 점검일 {cs.get('rebal_date')} · 다음 {cs.get('next_rebal')}) — 기본 선정: {', '.join(cs.get('default', []))}"
               + (f" (보유 유지: {', '.join(cs.get('kept', []))})" if cs.get("kept") else "")
-              + (f" · 비상 손절(−25%): {', '.join(x['name'] for x in cs.get('stopped', []))}" if cs.get("stopped") else ""))
+              + (f" · 비상 손절(−{CP.em(mk)*100:.0f}%): {', '.join(x['name'] for x in cs.get('stopped', []))}" if cs.get("stopped") else ""))
     rg = cs.get("regime") or {}
     CC.append(f"- 가동 조건(현재): {rg.get('index')} {rg.get('close', 0):,.2f} vs {rg.get('ma_days')}일선 {rg.get('ma', 0):,.2f}({rg.get('gap', 0):+.1f}%) · "
               + ("적용 중 판정" + ("(직전 점검일 판정 유지 — 다음 점검일에 재판정)" if cs.get("mode") == "유지" else "(이번 점검일 판정)") + ": ")
@@ -162,7 +165,10 @@ for mk, lab in (("kr", "국내"), ("us", "미국")):
         t = r["ticker"]; lw = r["levels_w"]; lv = r["levels"] or {}; pl = r.get("plan") or {}
         fn = t.replace(".", "_")
         tag = "★기본 선정" + ("(유지)" if r.get("kept") else "") if r.get("default") else "관찰"
-        CC.append(f"### {r['name']} ({t}) — 모멘텀 {r.get('rank') or '순위 밖(필터 미통과)'}위 · 합성 {r['score']:g} · {tag}")
+        CC.append(f"### {r['name']} ({t}) — {'신호 ' + str(r.get('nsig')) + '/5 · ' if mk == 'kr' else ''}순위 {r.get('rank') or '밖(필터 미통과)'}위 · 합성 모멘텀 {r['score']:g} · {tag}")
+        if r.get("sig5"):
+            CC.append("- 5신호: " + " · ".join(f"{lab}{'✓' if r['sig5'].get(k) else '✗'}" for k, lab in CP.SIG5)
+                      + (" · 참고(점수 미반영): " + ", ".join(k for k, v in (r.get("ref") or {}).items() if v) if any((r.get("ref") or {}).values()) else ""))
         CC.append(f"- 차트: 주봉 /root/w/charts/W_{fn}.png · 일봉 /root/w/charts/{fn}.png")
         CC.append(f"- 모멘텀: 12-1개월 {r['mom12_1']*100:+.0f}% · 6-1개월 {r['mom6_1']*100:+.0f}% · 6개월 기울기(연율) {r['slope126']*100:+.0f}% · "
                   f"필터 " + " · ".join(f"{k}{'✓' if v else '✗'}" for k, v in r['chk'].items()))
@@ -178,14 +184,14 @@ for mk, lab in (("kr", "국내"), ("us", "미국")):
         for sg in r["sig_d"]:
             CC.append(f"  - 일[{sg['pts']:+g}] {sg['label']} — {sg['txt']}")
         if pl:
-            CC.append(f"- 규칙 계획: 진입 {_fm(t, pl['entry'])}(다음 거래일) · 손절 {_fm(t, pl['stop'])}(관리선 {_fm(t, pl['guard'])}·비상 −25% 중 높은 쪽) · "
+            CC.append(f"- 규칙 계획: 진입 {_fm(t, pl['entry'])}(다음 거래일) · 손절 {_fm(t, pl['stop'])}(관리선 200일선 {_fm(t, pl['guard'])}·비상 −{CP.em(mk)*100:.0f}% 중 높은 쪽) · "
                       f"참고 목표 {_fm(t, pl['target'])}({pl.get('tbasis', '차트 저항')}) — 매도는 목표가가 아니라 순위·필터로")
         CC.append("")
     if cs.get("week"):
         CC.append("- 참고: 모멘텀은 높지만 필터 탈락(망가진 차트) — " + " · ".join(f"{w['name']}({'/'.join(w['fail'])})" for w in cs["week"][:6]))
         CC.append("")
 open("chart_cand.md", "w", encoding="utf-8").write("\n".join(CC))
-print(f"■ chart_cand.md(★v66) — 판독 후보 {sum(len(((D.get('chartscan') or {}).get(m) or {}).get('cand', [])) for m in ('kr','us'))}종")
+print(f"■ chart_cand.md(★v71) — 판독 후보 {sum(len(((D.get('chartscan') or {}).get(m) or {}).get('cand', [])) for m in ('kr','us'))}종")
 pf = D.get("perf") or {}
 if pf.get("ok"):
     w = pf["windows"]["120"]

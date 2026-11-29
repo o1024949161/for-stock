@@ -182,7 +182,7 @@ def _official_naver(code):
 
 def kr_official(tickers, D, n=60):
     """→ {'bars': {tk: [{'date','close'}...]}, 'checked','agree','disagree','fail'} — close = 두 체인이 일치한 정규장 종가만."""
-    codes = sorted({t for t in tickers if str(t).endswith(".KS")})
+    codes = sorted({t for t in tickers if str(t).endswith((".KS", ".KQ"))})   # ★v70 코스닥 포함
     out = {"bars": {}, "checked": 0, "agree": 0, "disagree": [], "fail": []}
     def one(t):
         c = t.split(".")[0]

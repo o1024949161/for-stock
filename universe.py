@@ -71,6 +71,15 @@ def _us_top(n, log):
         except Exception:
             pass
         time.sleep(3)
+    if not syms:                                   # ★v71 위키백과 429 → GitHub datasets 구성종목 CSV
+        try:
+            import pandas as _pd
+            sp = _pd.read_csv("https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv")
+            syms = [str(s) for s in sp["Symbol"]]
+            names = {str(r["Symbol"]): str(r["Security"]) for _, r in sp.iterrows()}
+            log.append("S&P500 구성종목: 위키백과 실패 → GitHub datasets CSV")
+        except Exception:
+            pass
     if not syms:
         raise RuntimeError("S&P500 리스팅 실패(4회)")
     pool = list(dict.fromkeys(syms + US_EXTRA))
@@ -191,3 +200,70 @@ if __name__ == "__main__":
     print(f"source={src}  KR={len(kr)}  US={len(us)}")
     print("KR 상위15:", list(kr.items())[:15])
     print("US 상위15:", list(us.items())[:15])
+
+
+# ════════════════════════════════════════════════════════════
+# ★v71 강화 카드 «넓은 후보 풀» — 분석 유니버스(시총 150+150)와 별개. 선정 스캔에만 쓴다(가벼운 일봉만 받는다).
+#   국장: 코스피+코스닥 전 종목 중 20일 평균 거래량 ≥ 20만 주 · 주가 ≥ 1,000원 · 20일 평균 거래대금 ≥ 10억
+#         (우선주·스팩·리츠·관리종목·투자주의환기종목 제외 — 관리종목 표시는 코스닥 시세표만 제공)
+#   미장: S&P500+대형 ADR 중 20일 거래대금 상위 300(시총 대용 — 야후 시총 엔드포인트가 막혀 있다)
+# ════════════════════════════════════════════════════════════
+WIDE_KR = "universe_wide_kr.json"
+WIDE_US = "universe_wide_us.json"
+
+
+def kr_wide(asof, cfg=None, log=None):
+    """→ {name: {"ticker","close","vol20","amt20"}} · asof(YYYY-MM-DD) 이하 봉 기준."""
+    import screen_plus as SP, yf_adapter as Y
+    cfg = cfg or {"vol20": 200_000, "price": 1000, "amt20": 10e8}
+    log = log if log is not None else []
+    items = []
+    for m, sfx in (("KOSPI", ".KS"), ("KOSDAQ", ".KQ")):
+        d = SP._listing(m)
+        if d is None:
+            continue
+        d = SP._clean(d)
+        if "Dept" in d.columns:
+            d = d[~d["Dept"].astype(str).str.contains("관리|투자주의환기", na=False)]
+        if "Volume" in d.columns:                   # 시세표 거래량(장중 스냅샷일 수 있음)은 느슨한 사전 거르기에만
+            d = d[d["Volume"].fillna(0) >= cfg["vol20"] * 0.15]
+        items += [(str(r["Name"]), str(r["Code"]).zfill(6) + sfx) for _, r in d.iterrows()]
+    if not items:
+        if os.path.exists(WIDE_KR):
+            c = json.load(open(WIDE_KR, encoding="utf-8"))
+            log.append(f"국장 넓은 풀: 시세표 실패 → 캐시({c['date']}) 사용")
+            return c["pool"]
+        raise RuntimeError("국장 넓은 풀 조회 실패 — 시세표·캐시 없음")
+    Y.prefetch_many([(t, "2y", "1d") for _, t in items])
+    pool = {}
+    for nm, tk in items:
+        try:
+            df, _ = Y.kr_daily(tk, cut=asof)
+        except Exception:
+            continue
+        if df is None or len(df) < 260:
+            continue
+        c, v = df["Close"], df["Volume"]
+        vol20, amt20, close = float(v.tail(20).mean()), float((c * v).tail(20).mean()), float(c.iloc[-1])
+        if vol20 >= cfg["vol20"] and close >= cfg["price"] and amt20 >= cfg["amt20"]:
+            pool[nm] = {"ticker": tk, "close": close, "vol20": vol20, "amt20": amt20}
+    json.dump({"date": dt.date.today().isoformat(), "asof": asof, "pool": pool}, open(WIDE_KR, "w", encoding="utf-8"), ensure_ascii=False)
+    log.append(f"국장 넓은 풀 {len(pool)}종(시세표 {len(items)}종 중 20일 거래량 {cfg['vol20']:,.0f}주·주가 {cfg['price']:,.0f}원·거래대금 {cfg['amt20']/1e8:,.0f}억 이상)")
+    return pool
+
+
+def us_wide(n=300, log=None):
+    """→ {name: {"ticker"}} — 7일 캐시."""
+    log = log if log is not None else []
+    if os.path.exists(WIDE_US):
+        try:
+            c = json.load(open(WIDE_US, encoding="utf-8"))
+            if (dt.date.today() - dt.date.fromisoformat(c["date"])).days <= TTL_DAYS and len(c["pool"]) >= n * 0.8:
+                log.append(f"미장 넓은 풀 캐시({c['date']}) {len(c['pool'])}종"); return c["pool"]
+        except Exception:
+            pass
+    top = _us_top(n, log)
+    by_tk = {t: nm for nm, t in __import__("config").US_UNIVERSE.items()}      # config 한글명 우선(카드·보유와 같은 이름)
+    pool = {by_tk.get(tk, nm): {"ticker": tk} for nm, tk in top.items()}
+    json.dump({"date": dt.date.today().isoformat(), "pool": pool}, open(WIDE_US, "w", encoding="utf-8"), ensure_ascii=False)
+    return pool

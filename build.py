@@ -861,7 +861,7 @@ def next_trigger(x):
     return f'{k} <span style="font-size:8px;color:#6B7680;">(실측 {WEIGHTS[k]:.1f}점 · {x["det"].get(k,"")})</span>'
 REG = D.get("regime") or {}
 
-A('<div class="corner pgnew">⑤ 종목 선정 — 차트 망가짐 필터 → 모멘텀 순위 → 차트 판독(★v65)</div>')
+A('<div class="corner pgnew">⑤ 종목 선정 — 국장 신호 순위 · 미장 모멘텀 순위 → 차트 판독(★v71)</div>')
 if REG:
     _rc = {"위험선호(Risk-On)": "#1E8449", "중립": "#E08A00"}.get(REG.get("state"), "#C0392B")
     A(f'<div class="box box-b pb-avoid" style="font-size:10px;border-left-color:{_rc};">'
@@ -875,16 +875,18 @@ try:
     _BTS = json.load(open("backtest/summary.json", encoding="utf-8"))
 except Exception:
     _BTS = {}
-A('<div class="box box-b pb-avoid" style="font-size:9.3px;">🎯 <b>★v65 강화 카드 선정 — 백테스트로 채택한 규칙</b> — '
-  '<b>① 후보 풀</b> 코스피 시총 상위 150 · 미장 상위 150(보유 종목만 자동 제외 — 팔면 다음 회차 풀 복귀) → '
-  '<b>② 차트 망가짐 필터(주봉 먼저)</b> 종가>200일선 · 50일선>200일선 · 주봉 60주선 아래 하락 아님 · 주봉 구름 위(양운) — 하나라도 어기면 관찰 제외 → '
-  '<b>③ 합성 모멘텀 순위</b> 12-1개월 수익 · 6-1개월 수익 · 6개월 추세 기울기의 시장 내 백분위 평균 → 상위 ' + str(_CPM.WATCH_K) + '종 = 관찰 목록 → '
-  '<b>④ 기본 선정</b> 지난 회차 선정 중 아직 10위 안이면 유지 + 나머지는 순위대로 3종 → <b>⑤ 차트 판독</b> 주봉→일봉 차트로 «명백히 망가진» 경우만 교체. '
-  '<b>진입</b> 다음 거래일(눌림·돌파 대기 없음) · <b>보유 관리</b> ' + str(getattr(C, "REBAL_WEEKS", 4)) + '주마다 점검일에 순위 10위 밖 또는 필터 이탈 시 교체 · 사이에는 비상 손절 −25%만.<br>'
-  '<b>왜 이 규칙인가(백테스트 ' + str(_BTS.get("period", "2023-06~2026-08")) + ', 학습/검증 분리)</b> — '
-  + str(_BTS.get("evidence", "필터+합성 모멘텀 상위3의 60일 지수 대비 초과수익: 국장 학습 +17.6%p·검증 +8.4%p, 미장 학습 +18.1%p·검증 +27.3%p. "
-  "구 차트 점수 상위3은 국장 −5.7%p·미장 +0.5%p. 눌림·돌파 대기 진입과 20·50일선 이탈 청산은 수익을 깎았다.")) +
-  ' <span class="hl">과거 성적이며 미래 수익을 보장하지 않는다. 유니버스가 «현재» 시총 상위라 생존 편향으로 수치가 부풀었을 수 있다.</span></div>')
+_KP = getattr(C, "KR_POOL", {"vol20": 200_000, "price": 1000, "amt20": 10e8})
+A('<div class="box box-b pb-avoid" style="font-size:9.3px;">🎯 <b>★v71 강화 카드 선정 — 백테스트로 채택한 규칙(국장·미장 분리)</b><br>'
+  f'<b>① 후보 풀</b> 국장 = 코스피+코스닥 전 종목 중 20일 평균 거래량 {_KP["vol20"]:,.0f}주·주가 {_KP["price"]:,.0f}원·20일 평균 거래대금 {_KP["amt20"]/1e8:,.0f}억 이상(관리·투자주의환기 제외) · '
+  f'미장 = 20일 거래대금 상위 {getattr(C, "UNIVERSE_N_US_POOL", 300)} — 둘 다 보유 종목만 자동 제외 → '
+  '<b>② 필터</b> 공통 종가&gt;200일선 · 50일선&gt;200일선 / <b>국장 추세 확인</b> 20일선 상승 · 종가≥20일선 → '
+  '<b>③ 순위</b> 국장 = <b>5신호</b>(52주 신고가·전고점 접근/돌파 · 20일/20주선 구름 돌파 또는 구름 안(이평 상승) · 20×60선 골든크로스/임박 · 캔들 구름 돌파/임박 · 일봉 MACD 골든크로스) '
+  f'{_CPM.SIG_MIN}개 이상, 개수 많은 순(동점 합성 모멘텀) · 미장 = 합성 모멘텀(12-1개월·6-1개월 수익·6개월 기울기 백분위 평균 — 20일선 아래 «눌림»도 선정) → 상위 ' + str(_CPM.WATCH_K) + '종 = 관찰 목록 → '
+  f'<b>④ 기본 선정</b> 지난 회차 선정 중 10위 안이면 유지 + 순위대로 시장별 {_CPM.PICK_N}종 → <b>⑤ 차트 판독</b> 주봉→일봉으로 «명백히 망가진» 경우만 교체. '
+  '<b>진입</b> 다음 거래일 · <b>보유 관리</b> ' + str(getattr(C, "REBAL_WEEKS", 2)) + f'주마다 점검일에 순위 10위 밖 또는 필터 이탈 시 교체 · 사이에는 비상 손절(국장 −{_CPM.em("kr")*100:.0f}% · 미장 −{_CPM.em("us")*100:.0f}%)만 · 볼린저·주봉 MACD·패턴은 판독 근거(점수 미반영).<br>'
+  '<b>왜 이 규칙인가(백테스트 ' + str(_BTS.get("period", "2017-11~2026-11")) + ', 그 시점 기준 풀)</b> — '
+  + str(_BTS.get("evidence", "")) +
+  ' <span class="hl">과거 성적이며 미래 수익을 보장하지 않는다. 상장폐지 종목이 빠져(생존 편향) 수치가 부풀었을 수 있고, 국장은 보유 종목 수에 따라 결과 편차가 크다.</span></div>')
 _CPP = (D.get("chartpick") or {}).get("picks", {})
 _REJ = {r.get("name"): r.get("why") for r in (D.get("chartpick") or {}).get("rejected", [])}
 # ★v66 운용 일정 — 점검일에만 교체 · 사이에는 비상 손절만 · 국·미 50:50
@@ -901,10 +903,10 @@ for _mk, _lab in (("kr", "국장"), ("us", "미장")):
            + ('<b class="vg">전략 가동</b>' if _cs.get("on", True) else '<b class="vr">전략 정지 — 매수 보류·보유분 매도(현금)</b>')) + _st
     _sch.append(f'<b>{_lab}</b> — 이번 회차 <b>{_cs.get("mode", "—")}</b> · 마지막 점검일 {_cs.get("rebal_date") or "—"} · '
                 f'<b>다음 점검일 {_cs.get("next_rebal") or "—"}</b>{_st}<br><span style="font-size:8.4px;color:#5A6570;">지난 장부: {_hold}</span>')
-A('<div class="box box-a pb-avoid" style="font-size:9.3px;">🗓 <b>★v66 운용 일정 — ' + str(getattr(C, "REBAL_WEEKS", 2)) + '주마다 점검</b> · '
+A('<div class="box box-a pb-avoid" style="font-size:9.3px;">🗓 <b>★v71 운용 일정 — ' + str(getattr(C, "REBAL_WEEKS", 2)) + '주마다 점검</b> · '
   '<b>가동 조건: 점검일에 지수(코스피·S&P500)가 ' + str(getattr(C, "REGIME_MA", 200)) + '일선 위일 때만 그 시장 전략 가동</b>(아래면 현금 — 10년 백테스트에서 최대 낙폭을 절반으로 줄였다) · '
-  '점검일에만 교체(보유 종목이 10위 안·필터 통과면 유지, 빈자리는 순위대로) · 점검일 사이에는 <b>비상 손절(진입가 −25%)</b>만 반영 · '
-  '<b>자금 배분: 국장 3종·미장 3종에 같은 금액(50:50), 종목당 같은 비중</b> — 백테스트에서 두 시장을 섞으면 낙폭이 줄었다.<br>'
+  f'점검일에만 교체(보유 종목이 10위 안·필터 통과면 유지, 빈자리는 순위대로) · 점검일 사이에는 <b>비상 손절(국장 진입가 −{_CPM.em("kr")*100:.0f}% · 미장 −{_CPM.em("us")*100:.0f}%)</b>만 반영 · '
+  f'<b>자금 배분: 국장 {_CPM.PICK_N}종·미장 {_CPM.PICK_N}종에 같은 금액(50:50), 종목당 같은 비중</b> — 백테스트에서 두 시장을 섞으면 낙폭이 줄었다.<br>'
   + "<br>".join(_sch) + '</div>')
 def _sgl(lst, k=3):
     return " · ".join(f'{"<b class=vr>" if g["pts"] < 0 else ""}{g["label"]}{"</b>" if g["pts"] < 0 else ""}' for g in lst[:k]) or "—"
@@ -947,12 +949,12 @@ def _book_line(nm):
     p = next((h for h in (cs.get("held") or []) if h["name"] == nm), None); cur = cur_of(nm)
     if p and p.get("entry"):
         return (f'<br><b>장부</b> — 진입 {money(cur, p["entry"])}({p.get("entry_date") or "—"}) · 현재 {pct((X(nm)["close"] / p["entry"] - 1) * 100, 1)} · '
-                f'비상 손절 {money(cur, p["entry"] * (1 - _CPM.EMERGENCY))} · 다음 점검일 {cs.get("next_rebal") or "—"}')
-    return (f'<br><b>장부</b> — 신규 편입(기준일 종가 {money(cur, X(nm)["close"])}) · 비상 손절 {money(cur, X(nm)["close"] * (1 - _CPM.EMERGENCY))} · '
+                f'비상 손절 {money(cur, p["entry"] * (1 - _CPM.em(mk)))} · 다음 점검일 {cs.get("next_rebal") or "—"}')
+    return (f'<br><b>장부</b> — 신규 편입(기준일 종가 {money(cur, X(nm)["close"])}) · 비상 손절 {money(cur, X(nm)["close"] * (1 - _CPM.em(mk)))} · '
             f'다음 점검일 {cs.get("next_rebal") or "—"}')
 
 def _pick_block(nm):
-    """★v65 판독 블록 — 선정 근거(필터·모멘텀 순위) + 주봉 판단 → 일봉 진입 + 보유 관리·무효화."""
+    """★v71 판독 블록 — 선정 근거(필터·모멘텀 순위) + 주봉 판단 → 일봉 진입 + 보유 관리·무효화."""
     x = X(nm); ch = x.get("chart") or {}
     _E = (R.get("enhance") or {}).get(nm, {})
     q = {**(CPK.get(nm) or {}), "why": _E.get("pick_why", "—"), "trigger": _E.get("pick_trigger", "—"),
@@ -960,10 +962,15 @@ def _pick_block(nm):
          "override": _E.get("pick_override", "")}
     chk = " · ".join(f'{k}{"✓" if v else "✗"}' for k, v in (ch.get("chk") or {}).items())
     m12, m6 = ch.get("mom12_1"), ch.get("mom6_1")
-    return (f'<table style="margin-top:5px;"><caption class="corner-cap" style="font-size:10px;">★v65 차트 판독 — '
-            f'<b style="font-size:13px;">{q.get("pattern","—")}</b> · 합성 모멘텀 {ch.get("rank","—")}위</caption>'
+    _mk = "kr" if nm in kr else "us"
+    _s5 = ch.get("sig5") or {}
+    _sigs = (" · ".join(f'{lab}{"✓" if _s5.get(k) else "✗"}' for k, lab in _CPM.SIG5)) if _s5 else ""
+    _refs = ", ".join(k for k, v in (ch.get("ref") or {}).items() if v)
+    return (f'<table style="margin-top:5px;"><caption class="corner-cap" style="font-size:10px;">★v71 차트 판독 — '
+            f'<b style="font-size:13px;">{q.get("pattern","—")}</b> · {("신호 " + str(ch.get("nsig")) + "/5 · ") if _mk == "kr" else "합성 모멘텀 "}{ch.get("rank","—")}위</caption>'
             f'<thead><tr><th style="width:16%">항목</th><th>내용</th></tr></thead><tbody>'
-            f'<tr><td class="tl"><b>선정 근거</b></td><td class="tl" style="font-size:8.6px;">차트 망가짐 필터 {chk} · 합성 모멘텀 {ch.get("score","—")}'
+            + (f'<tr><td class="tl"><b>5신호</b></td><td class="tl" style="font-size:8.6px;">{_sigs}' + (f'<br><span style="color:#5A6570;">참고(점수 미반영): {_refs}</span>' if _refs else '') + '</td></tr>' if _sigs else '')
+            + f'<tr><td class="tl"><b>선정 근거</b></td><td class="tl" style="font-size:8.6px;">필터 {chk} · 합성 모멘텀 {ch.get("score","—")}'
             f'({ch.get("rank") or "순위 밖"}위 · 12-1개월 {(m12 or 0)*100:+.0f}% · 6-1개월 {(m6 or 0)*100:+.0f}%)'
             + (" · <b>지난 회차에서 유지</b>" if ch.get("kept") else "") + (f' · <b class="warn">판독 교체: {q["override"]}</b>' if q["override"] else "") + '</td></tr>'
             f'<tr><td class="tl"><b>① 주봉 판단</b></td><td class="tl" style="font-size:8.8px;">{q["weekly"]}</td></tr>'
@@ -979,13 +986,13 @@ def enh_card(nm, first=False):
     _PV  = D.get("enhance_meta", {}).get("port_vol")
     _DU  = x.get("dual") or {}
     _ld  = x.get("leader", "")
-    _def = {"sector": f'{x.get("group","—")} — 시총 상위 유니버스 자동 선정' + (f' · <b class="vg">{_ld}</b>' if _ld else ''),
+    _def = {"sector": f'{x.get("group","—")} — 후보 풀 자동 선정' + (f' · <b class="vg">{_ld}</b>' if _ld else ''),
             "diversify": (f'보유 포트와 <b>상관 {_EM.get("corr")}</b> · 개별 σ {_EM.get("vol")}% — '
                           f'10% 편입 시 포트 변동성 <b class="vg">{_PV}% → {_EM.get("port_after")}%'
                           f'({_EM.get("delta")}%p)</b>.' if _EM else "분산 효과 실측 실패(§8 참조)."),
             "diversify_short": (f'상관 {_EM.get("corr")} · 10% 편입 시 포트 σ {_EM.get("delta")}%p'
                                 if _EM else "분산 후보."),
-            "select": (f'<b>★v65 선정</b> — 합성 모멘텀 <b class="vg">{(x.get("chart") or {}).get("score", "—")}점</b> · '
+            "select": (f'<b>★v71 선정</b> — ' + (f'신호 <b class="vg">{(x.get("chart") or {}).get("nsig", "—")}/5</b> · ' if nm in kr else '') + f'합성 모멘텀 <b class="vg">{(x.get("chart") or {}).get("score", "—")}점</b> · '
                        f'주 신호 «{(x.get("chart") or {}).get("main", "—")}». 판독 근거는 아래 «차트 판독» 표.'),
             "news": f'기준일 종가 {money(cur, x["close"])} ({pct(x["chg"])}) · 20일선 {x["vs_ma20"]:+.1f}% · 60일선 {x["vs_ma60"]:+.1f}%.',
             "read": f'19신호 {x["score"]}점 · RSI {x["rsi"]:.1f} · %b {x["pb"]:.2f} — 실측 기준 판단.',
@@ -1008,15 +1015,15 @@ def enh_card(nm, first=False):
     <table style="margin-top:5px;"><thead><tr>
     <th style="width:16%">유니버스</th><th style="width:12%">모멘텀 순위</th><th style="width:22%">판독 패턴</th>
     <th style="width:10%">R:R(참고)</th><th style="width:12%">20일선 대비</th><th style="width:12%">거래대금</th><th>19신호(참고)</th></tr></thead><tbody><tr>
-    <td class="tc">{("코스피 시총 " + str(len(D["kr"])) + "종") if ALL[nm].endswith(".KS") else ("미장 시총 " + str(len(D["us"])) + "종")}</td>
+    <td class="tc">{("국장 후보 풀 " + str(((D.get("chartscan") or {}).get("kr") or {}).get("pool_n", "—")) + "종") if ALL[nm].endswith((".KS", ".KQ")) else ("미장 후보 풀 " + str(((D.get("chartscan") or {}).get("us") or {}).get("pool_n", "—")) + "종")}</td>
     <td class="tc"><b style="font-size:12px;">{(x.get("chart") or {}).get("rank", "—")}위</b><br><span style="font-size:7.8px;">합성 {(x.get("chart") or {}).get("score", "—")}</span></td>
     <td class="tc"><b>{(CPK.get(nm) or {}).get("pattern", "—")}</b></td>
     <td class="tc">{("%.2f" % (CPK.get(nm) or {}).get("rr")) if (CPK.get(nm) or {}).get("rr") else "—"}</td>
     <td class="tc">{x["vs_ma20"]:+.1f}%</td>
-    <td class="tc">{(x.get("turnover") or 0)/1e8:,.0f}{"억" if ALL[nm].endswith(".KS") else "억$"}</td>
+    <td class="tc">{(x.get("turnover") or 0)/1e8:,.0f}{"억" if ALL[nm].endswith((".KS", ".KQ")) else "억$"}</td>
     <td class="tc">{x["score"]}점</td></tr></tbody></table>
     {_pick_block(nm)}
-    <div class="cap"><b>선정 경로</b> — 시총 상위 유니버스 → <b>차트 망가짐 필터(주봉 먼저)</b> → <b>합성 모멘텀 순위</b> → 주봉·일봉 차트 판독으로 확인.
+    <div class="cap"><b>선정 경로</b> — 후보 풀 → <b>필터</b>(200일선·50&gt;200{" · 20일선 상승·종가≥20일선" if nm in kr else ""}) → <b>{"5신호 개수 순위" if nm in kr else "합성 모멘텀 순위"}</b> → 주봉·일봉 차트 판독으로 확인.
     컨센서스·수급·하드 필터는 선정에 쓰지 않는다. 편입 크기는 위 「분산 효과」의 상관·σ 변화와 시장 레짐 상한을 보고 정한다.</div></div>
     <table class="chartwrap"><tr><td><span class="chip c-purple">② 주봉 차트 (판독 1단계 — 추세·패턴·망가짐 확인)</span>
     <div class="ct">📈 {nm} 주봉 — 최근 2년 · 5·20·60주선 · 볼린저(20주) · 전환/기준선 · 구름 26주 투영 · 보라 점쇄선 = 감지 패턴선</div>
@@ -1060,22 +1067,21 @@ def enh_card(nm, first=False):
     MACD 히스토그램 {x["macd_hist"]:+,.1f}(직전 {x["macd_hist_prev"]:+,.1f} → {"확대" if x["macd_hist"]>x["macd_hist_prev"] else "축소"}) 추이.<br><b>리스크</b> — {E["risk"]}</div></div>
     </div></div>''')
 
-_RULE49 = ('★ <b>v65 선정 규격 — 백테스트 채택</b> — ① 유니버스 <b>코스피 시총 상위 {a}종 · 미장 상위 {b}종</b> '
-           '② <b>차트 망가짐 필터</b>(200일선·50>200·주봉 60주선·주봉 구름) 통과 국장 <b>{c}종</b> / 미장 <b>{d}종</b> '
-           '③ <b>합성 모멘텀 순위</b>(12-1·6-1개월·6개월 기울기) ④ 기본 선정(유지 우선) → 차트 판독으로 확인, 시장별 {n}종.').format(
-               a=len(D["kr"]), b=len(D["us"]), n=C.ENHANCE_N,
-               c=((D.get("chartscan") or {}).get("kr") or {}).get("n_pass", "—"),
-               d=((D.get("chartscan") or {}).get("us") or {}).get("n_pass", "—"))
-A(f'<div class="corner">⑥ 강화 카드 — 국내 {len(D["enhance_kr"])}종 (필터 → 모멘텀 순위 → 차트 판독)</div>')   # ★v62 강제 쪽나눔 제거(앞 쪽 큰 빈칸 방지)
+_RULE49 = ('★ <b>v71 선정 규격 — 백테스트 채택</b> — ① 후보 풀 <b>국장 {a}종(거래량·주가·거래대금 기준) · 미장 {b}종(거래대금 상위)</b> '
+           '② <b>필터</b>(200일선·50&gt;200 · 국장은 20일선 상승·종가≥20일선) 통과 국장 <b>{c}종</b> / 미장 <b>{d}종</b> '
+           '③ 순위 국장 <b>5신호 개수</b> · 미장 <b>합성 모멘텀</b> ④ 기본 선정(유지 우선) → 차트 판독으로 확인, 시장별 {n}종.').format(
+               a=((D.get("chartscan") or {}).get("kr") or {}).get("pool_n", "—"), b=((D.get("chartscan") or {}).get("us") or {}).get("pool_n", "—"), n=C.ENHANCE_N,
+               c=((D.get("chartscan") or {}).get("kr") or {}).get("n_pass", "—"), d=((D.get("chartscan") or {}).get("us") or {}).get("n_pass", "—"))
+A(f'<div class="corner">⑥ 강화 카드 — 국내 {len(D["enhance_kr"])}종 (필터·추세 확인 → 5신호 순위 → 차트 판독)</div>')   # ★v62 강제 쪽나눔 제거(앞 쪽 큰 빈칸 방지)
 A(f'<div class="box box-b" style="font-size:9.6px;">{_RULE49}</div>')
 def _excl_line(mk):                              # ★v68 제외 = 보유 종목(자동) — 풀 크기·스캔 수와 함께 표기
     _cs = (D.get("chartscan") or {}).get(mk) or {}
     _ex = _cs.get("excluded") or []
     return (f'후보 풀 {_cs.get("pool_n", "—")}종 − 보유 제외 {len(_ex)}종({", ".join(_ex) or "없음"}) = 스캔 {_cs.get("n_scanned", "—")}종')
-A(f'<div class="box box-b" style="font-size:9.6px;">★ <b>선정 규칙(★v68)</b> — {_excl_line("kr")}. 보유 종목만 자동으로 뺀 뒤 '
-  f'차트 망가짐 필터 통과 종목 중 합성 모멘텀 순위로 기본 선정하고 <b>차트 판독</b>(주봉 → 일봉)으로 확인했다. <b>특정 종목 고정 없음 — 매 회차 재계산.</b> 이번 회차 선정: <b>{" · ".join(D["enhance_kr"])}</b></div>')
+A(f'<div class="box box-b" style="font-size:9.6px;">★ <b>선정 규칙(★v71)</b> — {_excl_line("kr")}. 보유 종목만 자동으로 뺀 뒤 '
+  f'필터·추세 확인 통과 종목 중 5신호 개수 순위(동점 합성 모멘텀)로 기본 선정하고 <b>차트 판독</b>(주봉 → 일봉)으로 확인했다. <b>특정 종목 고정 없음 — 매 회차 재계산.</b> 이번 회차 선정: <b>{" · ".join(D["enhance_kr"])}</b></div>')
 for _i, n in enumerate(D["enhance_kr"]): enh_card(n, first=(_i == 0))
-A(f'<div class="corner pgsec">⑥-2 강화 카드 — 미국 {len(D["enhance_us"])}종 (필터 → 모멘텀 순위 → 차트 판독)</div>')
+A(f'<div class="corner pgsec">⑥-2 강화 카드 — 미국 {len(D["enhance_us"])}종 (필터 → 합성 모멘텀 순위 → 차트 판독)</div>')
 A(f'<div class="box box-b" style="font-size:9.6px;">{_RULE49}</div>')
 A(f'<div class="box box-b" style="font-size:9.6px;">★ {_excl_line("us")} (보유 종목만 자동 제외 — 팔면 다음 회차 풀 복귀). '
   f'필터 통과 → 합성 모멘텀 순위 기본 선정 → <b>차트 판독</b> 확인 → <b>{" · ".join(D["enhance_us"])}</b></div>')
@@ -1398,6 +1404,7 @@ for _mk, _lst in (("kr", D["enhance_kr"]), ("us", D["enhance_us"])):
     _book[_mk] = {"rebal_date": _cs.get("rebal_date") or D["asof"], "rebal_weeks": _cs.get("rebal_weeks"), "on": bool(_on),
                   "picks": ([{"name": n, "entry": (_old.get(n) or {}).get("entry") or X(n)["close"],
                               "entry_date": (_old.get(n) or {}).get("entry_date") or D["asof"]} for n in _lst] if _on else [])}
+_book["rule"] = "v71"                            # ★v71 장부 규칙 표식 — 다음 회차가 옛 규칙 장부를 승계하지 않도록
 _bs["book"] = _book
 _json.dump(_bs, open("brief_state.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 print(f"→ state_{D['asof']}.json · brief_state.json 기록 (회차 {len(_bs['rounds'])}개 · 컨센 이력 {len(_bs.get('cons',{}))}종) — "
