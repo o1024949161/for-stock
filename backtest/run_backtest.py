@@ -12,6 +12,9 @@ backtest/run_backtest.py — ★v66 강화 카드 선정·운용 규칙 백테�
   한계: 유니버스가 «현재» 시총 상위 → 과거 성적이 실제보다 좋게 나온다(생존 편향). 숫자는 상한선으로 읽는다.
 """
 import os, sys, json, pickle, time, warnings
+if "--legacy" not in sys.argv:          # ★v71 이 스크립트는 v66 규칙(필터 4개·모멘텀 3종) 백테스트다 — 실행하면 summary.json이 옛 규칙 근거로 덮인다
+    sys.exit("★v71 규칙 백테스트는 python3 backtest/enh_final.py (+ enh_trend.py) — 이 파일은 v66 구규칙용(필요하면 --legacy)")
+sys.argv = [a for a in sys.argv if a != "--legacy"]
 import numpy as np, pandas as pd
 warnings.filterwarnings("ignore")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
