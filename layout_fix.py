@@ -15,6 +15,7 @@ HEAD_CLASSES = ("corner", "sub2", "chead")
 LEVEL = {"corner": 1, "sub2": 2, "chead": 2}
 ORPHAN_PX = 220          # CSS px (A4 본문 높이 ≈ 1047px, 약 21%) — 이보다 적게 실리고 넘어가면 고아
 MAX_ROUNDS = 4
+WIDOW_PX = 200           # ★v71.2 꼬리 과부(widow): 마지막 아닌 페이지에 이보다 적게 실리면 앞 페이지의 마지막 제목부터 함께 민다
 
 
 def tag_headings(html):
@@ -103,6 +104,33 @@ def find_orphans(doc, root):
     return [o[:3] for o in sorted(best.values(), key=lambda o: o[1])]
 
 
+def find_widows(doc, root, skip=()):
+    """★v71.2 앞 페이지에서 넘친 꼬리(해석 박스 등)만 실린 빈 페이지 → 앞 페이지의 가장 아래 제목을 반환"""
+    from weasyprint.formatting_structure import boxes as B
+    heads = {e.get("data-hid") for e in root.iter() if e.get("data-hid")}
+    fill, head_top = [], {}
+    for pi, page in enumerate(doc.pages):
+        top, bottom = None, 0.0
+        for b in _boxes(page._page_box):
+            e = getattr(b, "element", None)
+            hid = e.get("data-hid") if (e is not None and hasattr(e, "get")) else None
+            if hid in heads and hid not in head_top:
+                head_top[hid] = (pi, b.position_y)
+            if isinstance(b, (B.LineBox, B.ReplacedBox)) and b.height:
+                top = b.position_y if top is None else min(top, b.position_y)
+                bottom = max(bottom, b.position_y + b.margin_height())
+        fill.append(0.0 if top is None else bottom - top)
+    out = []
+    for p in range(1, len(doc.pages) - 1):
+        if fill[p] >= WIDOW_PX:
+            continue
+        cands = [(t, h) for h, (pp, t) in head_top.items() if pp == p - 1 and t >= 60 and h not in skip]
+        if cands:
+            t, h = max(cands)
+            out.append((h, p, round(fill[p])))
+    return out
+
+
 def render_fixed(html, base_url=None, log=print):
     from weasyprint import HTML
     html = tag_headings(html)
@@ -130,6 +158,13 @@ def render_fixed(html, base_url=None, log=print):
                     _h = _sibs[_i + 1].get("data-hid")
                     forced.remove(_h)
                     released.add(_h)
+        if not orph and rnd < MAX_ROUNDS:
+            wid = find_widows(doc, H.etree_element, skip=set(forced) | released)
+            if wid:
+                log(f"  [layout] 꼬리 과부 페이지 {len(wid)}건 → 앞 장 마지막 제목부터 새 페이지로: " +
+                    ", ".join(f"{h}@p{p}({px}px)" for h, p, px in wid))
+                forced += [w[0] for w in wid]
+                continue
         if not orph:
             log(f"  [layout] 제목 고아 0건 (교정 {len(forced)}건 · 조판 {rnd + 1}회 · {len(doc.pages)}쪽)")
             return doc
