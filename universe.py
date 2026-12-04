@@ -28,26 +28,18 @@ US_EXTRA = [
 
 
 def _kospi_top(n, log):
-    import pandas as pd
-    import FinanceDataReader as fdr
-    d = None
-    for i in range(6):                       # 원격 엔드포인트가 간헐적으로 빈 응답을 준다
-        try:
-            d = fdr.StockListing("KOSPI")
-            if d is not None and len(d) > 500:
-                break
-            d = None
-        except Exception:
-            d = None
-        time.sleep(3 + i)
-    if d is None:
-        raise RuntimeError("FinanceDataReader KOSPI 리스팅 실패(6회)")
-    pat = r"(?:우$|우B$|[0-9]우$|우선주)"       # 우선주는 본주와 중복이므로 제외
-    d = d[~d["Name"].astype(str).str.contains(pat, regex=True, na=False)]
-    d = d[~d["Name"].astype(str).str.contains(r"(?:스팩|리츠|리서치)", regex=True, na=False)]
-    d = d.dropna(subset=["Marcap"]).sort_values("Marcap", ascending=False).head(n)
+    """★v72: KRX 시세표(fdr) 단일 소스 → kr_listing 다중 소스(KRX → 다음 → 네이버 → 주식수×종가) + 교차검증."""
+    import kr_listing as KL
+    def _clean(d):
+        nm = d["Name"].astype(str)
+        d = d[~nm.str.contains(r"(?:우$|우B$|[0-9]우$|우선주|스팩|리츠|리서치)", regex=True, na=False)]
+        return d.dropna(subset=["Marcap"]).drop_duplicates("Code").sort_values("Marcap", ascending=False)
+    d, s = KL.listing("KOSPI", log, top=n, clean=_clean)
+    if d is None or len(d) == 0:
+        raise RuntimeError("KOSPI 시총 소스 전부 실패(KRX·다음·네이버·재구성)")
+    d = d.head(n)
     out = {str(r["Name"]): f"{str(r['Code']).zfill(6)}.KS" for _, r in d.iterrows()}
-    log.append(f"KOSPI 시총 상위 {len(out)}종 확보(컷 {float(d['Marcap'].iloc[-1])/1e12:.2f}조)")
+    log.append(f"KOSPI 시총 상위 {len(out)}종 확보(컷 {float(d['Marcap'].iloc[-1])/1e12:.2f}조 · 소스 {s})")
     return out
 
 

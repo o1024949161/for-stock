@@ -75,22 +75,27 @@ def _clean(d):
     if "Dept" in d.columns:
         bad |= d["Dept"].astype(str).str.contains("SPAC", na=False)
     d = d[~bad].dropna(subset=["Marcap"])
+    d = d.drop_duplicates("Code")
     return d.sort_values("Marcap", ascending=False)
 
 
 def universe(log):
-    out = {}
+    """★v72: KRX 시세표 단일 소스 → kr_listing 다중 소스(KRX → 다음 → 네이버 → 주식수×종가) + 교차검증."""
+    import kr_listing as KL
+    out, srcs = {}, []
     for mkt, sfx in (("KOSPI", ".KS"), ("KOSDAQ", ".KQ")):
-        d = _listing(mkt)
-        if d is None:
+        d, s = KL.listing(mkt, log, top=TOP_N, clean=_clean)
+        if d is None or len(d) == 0:
+            log.append(f"{mkt} 시총 소스 전부 실패 → 캐시 폴백")
             continue
-        d = _clean(d).head(TOP_N)
+        d = d.head(TOP_N)
         out[mkt] = [{"name": str(r["Name"]), "code": r["Code"], "sym": r["Code"] + sfx,
                      "marcap": float(r["Marcap"])} for _, r in d.iterrows()]
-        log.append(f"{mkt} 시총 상위 {len(out[mkt])}종(컷 {out[mkt][-1]['marcap']/1e12:.2f}조) — KRX 종목 시세표")
+        srcs.append(s)
+        log.append(f"{mkt} 시총 상위 {len(out[mkt])}종(컷 {out[mkt][-1]['marcap']/1e12:.2f}조) — 소스 {s}")
     if len(out) == 2:
         json.dump({"date": dt.date.today().isoformat(), "u": out}, open(UNIV_CACHE, "w"), ensure_ascii=False)
-        return out, "krx"
+        return out, "+".join(dict.fromkeys(srcs))
     if os.path.exists(UNIV_CACHE):
         c = json.load(open(UNIV_CACHE))
         age = (dt.date.today() - dt.date.fromisoformat(c["date"])).days
