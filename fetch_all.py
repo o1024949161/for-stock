@@ -592,6 +592,22 @@ def _getdf_us(t):
 import yf_adapter as Y_ADP
 _NAME2TK = {**{n: x["ticker"] for n, x in OUT["kr"].items()}, **{n: x["ticker"] for n, x in OUT["us"].items()},
             **{p["name"]: p.get("ticker") for r_ in (_BS.get("rounds") or []) for p in (r_.get("picks") or []) if p.get("ticker")}}
+def _yahoo_outage(why=False):
+    """★v72 «야후 장애 회차» 판정 — 야후 다운 표식(연속 실패) · 시험 모드 · 이번 회차 대체 경로 성공 30건 이상.
+    평소에도 야후 표기 문제(BRKB·BFB 등)로 대체 경로가 2~4건 쓰이므로 건수 기준을 둔다."""
+    n = 0
+    try:
+        n = sum(1 for a in json.load(open("_altsrc_log.json", encoding="utf-8")) if a.get("bars"))
+    except Exception:
+        pass
+    down = Y_ADP.yahoo_down()
+    force = _os2.environ.get("YF_FORCE_ALT") == "1"
+    hit = down or force or n >= 30
+    if why:
+        return ("야후 다운 표식" if down else "시험 모드" if force else "") + (f" · 대체 경로 {n}건" if n else "")
+    return hit
+
+
 for _mk, _pool, _wide in (("kr", OUT["kr"], _WKR), ("us", OUT["us"], _WUS)):
     _wide = dict(_wide)
     _ex = _auto_excl(_wide) | _auto_excl(_pool)      # ★v71 넓은 풀 + 분석 유니버스 양쪽의 보유 종목(ETF처럼 넓은 풀에 없는 보유도 표기)
@@ -609,6 +625,14 @@ for _mk, _pool, _wide in (("kr", OUT["kr"], _WKR), ("us", OUT["us"], _WUS)):
         _held = [p for p in _held if p["name"] not in _ex]   # ★v68 장부 종목을 실제로 매수(보유)하면 장부에서 빼고 다음 순위로 채운다
         _last = _bk.get("rebal_date")
         _due = _rule_new or (not _last) or (_asof_d - _dtb.date.fromisoformat(_last)).days >= _RW * 7 - 3
+        # ★v72 야후 장애 회차는 점검(교체)을 다음 회차로 미룬다(사용자 지정 2026-12-05) — 대체 경로 일봉은 1년 넘은 봉이
+        #   포털 값이라 순위가 근사치다. 장부(_held)가 있을 때만 미룬다(첫 회차·규칙 변경 회차는 미룰 장부가 없다).
+        _defer = False
+        if _due and not _rule_new and _held and _yahoo_outage():
+            _due, _defer = False, True
+            OUT["log8"].append({"item": f"강화 카드 점검 연기({_mk})", "kind": "보정(대체 소스)",
+                "detail": f"<b>시도</b>: 오늘은 점검일(직전 {_last}). <b>반환</b>: 야후 장애 회차({_yahoo_outage(True)}) — 대체 경로 일봉은 순위가 근사치. "
+                          f"<b>대체</b>: 교체를 다음 회차로 미루고 보유 장부 유지(비상 손절 판정은 그대로)."})
         _prev = [p["name"] for p in _held]
         _R = CPK.scan(_wide, _getdf_kr if _mk == "kr" else _getdf_us, exclude=_ex, k=CPK.CAND_K, prev=_prev,
                       force=([] if _due else _prev), mk=_mk)
@@ -639,6 +663,12 @@ for _mk, _pool, _wide in (("kr", OUT["kr"], _WKR), ("us", OUT["us"], _WUS)):
                 if _r.get("rank") and _r["name"] not in _default and _r["name"] not in [x["name"] for x in _stopped]:
                     _default.append(_r["name"])
         _next = (_dtb.date.fromisoformat(_rdate) + _dtb.timedelta(days=_RW * 7)).isoformat()
+        if _defer:                                   # 미룬 점검 = 다음 거래일 회차
+            try:
+                import asof as _AS
+                _next = _AS.next_trading(_asof_d).isoformat()
+            except Exception:
+                pass
         for _o in _R["cand"]:
             _o["default"] = _o["name"] in _default
             _o["kept"] = _o["name"] in _prev and _o["name"] in _default
@@ -647,7 +677,8 @@ for _mk, _pool, _wide in (("kr", OUT["kr"], _WKR), ("us", OUT["us"], _WUS)):
                                  "mode": _mode, "rebal_date": _rdate, "next_rebal": _next, "rebal_weeks": _RW,
                                  "on": bool(_on), "regime": _REG[_mk],
                                  "stopped": _stopped, "n_scanned": _R["n_scanned"], "n_pass": _R["n_pass"],
-                                 "pool_n": len(_wide), "excluded": sorted(_ex), "stop_pct": CPK.em(_mk)}
+                                 "pool_n": len(_wide), "excluded": sorted(_ex), "stop_pct": CPK.em(_mk),
+                                 "deferred": _defer}
         for _r in _R["all"]:
             _pool[_r["name"]]["chart"] = {k: _r.get(k) for k in ("score", "rank", "comp", "mom12_1", "mom6_1", "slope126", "chk", "nsig", "sig5", "ref", "trend",
                                                              "wscore", "dscore", "main", "main_w", "main_d",
