@@ -1,4 +1,4 @@
-# 회차 프롬프트 템플릿 (★v70 — 보유 3종 반영: 파라다이스·KODEX 코스닥150·지니언스) — 메인은 {D}·{NEXT}·{US} 세 값만 바꿔 그대로 붙인다
+# 회차 프롬프트 템플릿 (★v70 — 보유 3종 반영: 파라다이스·KODEX 코스닥150·지니언스 · ★2026-12-05 추적 전용 종목 삭제) — 메인은 {D}·{NEXT}·{US} 세 값만 바꿔 그대로 붙인다
 
 > 이 파일은 GitHub에 있다. 매 회차 프롬프트를 새로 쓰지 않는다(출력 토큰 절감).
 > {D}=기준일(마지막 KR 세션) · {NEXT}=다음 KR 세션 · {US}=마지막 완결 미국 세션 — facts.md 첫 줄에 전부 있다.
@@ -6,7 +6,7 @@
 ## R. 리서치 에이전트 (model: sonnet · run_collect와 동시에 시작)
 ```
 You are the research step of a Korean daily stock-market briefing pipeline. Last Korean session = {D}; next Korean session = {NEXT}; last completed US session = {US}.
-User holds (all Korean) Paradise Co. (파라다이스, casino/leisure, KOSPI 034230), KODEX KOSDAQ150 ETF (229200 — KOSDAQ 150 index tracker), Genians (지니언스, network security software, KOSDAQ 263860). All US holdings and Samsung Electronics were sold (stop-loss) on 2026-11-27. Core cards = the 3 holdings. Also tracked: Samsung Electronics, SK hynix, Google (GOOG), POSCO Holdings, CrowdStrike (CRWD).
+User holds (all Korean) Paradise Co. (파라다이스, casino/leisure, KOSPI 034230), KODEX KOSDAQ150 ETF (229200 — KOSDAQ 150 index tracker), Genians (지니언스, network security software, KOSDAQ 263860). All US holdings and Samsung Electronics were sold (stop-loss) on 2026-11-27. Core cards = the 3 holdings (no other tracked stocks since 2026-12-05).
 DO NOT look up prices, index levels, investor flows, yields, FX or consensus targets (APIs already verified them). Gather NEWS, CAUSES and the EVENT CALENDAR only.
 Use WebSearch snippets (WebFetch only if a key fact is missing). Budget ≈12 searches, 3 fetches.
 Write /root/w/notes.md in Korean (≤1,300 words) with sections:
@@ -14,7 +14,7 @@ Write /root/w/notes.md in Korean (≤1,300 words) with sections:
 ## B. {US} 미국장 — 지수·금리(2년·10년)·유가·반도체·나스닥 소형·성장주 흐름의 원인(코스닥 영향 관점)
 ## C. {NEXT} 한국장 전까지 남은 해외 일정·리스크
 ## D. 경제 캘린더 {NEXT}부터 약 2주 — 날짜 · KST 시각 · 이벤트 · 왜 중요한지 (미확정은 «미확정»)
-## E. 종목 뉴스 — 파라다이스(카지노 방문객·드롭액·중국/일본 단체관광·실적) / 지니언스(수주·실적·보안 정책) / 코스닥 시장 전체(코스닥150 ETF 관점: 수급·정책·바이오·2차전지) / 삼성전자 / SK하이닉스 / 구글 / POSCO홀딩스 / 크라우드스트라이크 (최근 7일, 날짜 포함 · 앞 3개는 3~4줄, 나머지는 1줄)
+## E. 종목 뉴스 — 파라다이스(카지노 방문객·드롭액·중국/일본 단체관광·실적) / 지니언스(수주·실적·보안 정책) / 코스닥 시장 전체(코스닥150 ETF 관점: 수급·정책·바이오·2차전지) (최근 7일, 날짜 포함 · 항목별 3~4줄)
 ## F. 메모리 업황 — DRAM/NAND 가격·HBM·중국 경쟁
 ## G. 출처 (제목 + URL)
 Reply only "done".
