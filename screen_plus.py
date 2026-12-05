@@ -203,33 +203,30 @@ def _listing(mkt):
     except Exception:
         kx = None
 
-    def _agree(a, b, tol=0.03):
+    def _agree(a, b):
+        # ★v72.2 허용오차 1% → 5%: 네이버 closePrice는 장 마감 후 넥스트레이드(NXT) 시간외 가격이라 KRX 정규장 종가와
+        #   1~4% 다를 수 있다(2026-12-04 실측: 코스피 1% 이내 70.8% · 5% 이내 99.8% / 코스닥 60.5% · 98.6%, 상위 200 겹침 99.5%·100%).
+        #   1%로 두면 정상인 KRX 공식 시총이 «불일치»로 버려지고 FDR(평일 아침엔 공란)로 떨어진다.
         m = a[["Code", "Marcap"]].merge(b[["Code", "Marcap"]].rename(columns={"Marcap": "M2"}), on="Code", how="inner")
-        return (float(((m["Marcap"] - m["M2"]).abs() <= m["M2"].abs() * tol).mean()) if len(m) else 0.0), len(m)
+        return (float(((m["Marcap"] - m["M2"]).abs() <= m["M2"].abs() * 0.05).mean()) if len(m) else 0.0), len(m)
 
-    # ★v72.1 허용오차 3%·채택 기준: 포털 시총은 시각에 따라 넥스트레이드 시간외 최종가 기준일 수 있다
-    #   (2026-12-05 토: 삼성전자 KRX 공식 188,800 vs 네이버 190,900 — 1% 안 일치 71%, 3% 안 98%).
-    #   대조의 목적은 «날짜가 다르거나 엉뚱한 값» 걸러내기다. KRX(공식)는 대조 소스 중 하나와 50% 이상 맞으면 채택,
-    #   대조 소스가 없으면 단독 채택. 포털끼리는 90% 이상 맞아야 채택.
     srcs = [(n, s) for n, s in (("KRX 공식", kx), (f"다음(baseDate {D})", dm), ("네이버", nv)) if s is not None and len(s) > 500]
     if srcs:
-        need = 0.50 if srcs[0][0] == "KRX 공식" else 0.90
         checks = [(n2, *_agree(srcs[0][1], s2)) for n2, s2 in srcs[1:]]
-        ok = [c for c in checks if c[1] >= need]
+        ok = [c for c in checks if c[1] >= 0.90]
         if checks and not ok and len(srcs) >= 3 and _agree(srcs[1][1], srcs[2][1])[0] >= 0.90:
-            note += f"{srcs[0][0]}가 다른 두 소스와 크게 불일치 → {srcs[1][0]}·{srcs[2][0]} 채택 · "
-            srcs = srcs[1:]
+            srcs = srcs[1:]                                    # 1순위만 홀로 다르면 나머지 둘(서로 일치)을 쓴다
             checks = [(srcs[1][0], *_agree(srcs[0][1], srcs[1][1]))]
             ok = checks
+            note += "KRX가 다음·네이버와 불일치 → 다음·네이버 채택 · "
         if checks and not ok:
             note += f"{srcs[0][0]} 시총이 대조 소스와 불일치({', '.join(f'{c[0]} {c[1]:.1%}' for c in checks)}) — 사용 안 함"
         else:
             out = srcs[0][1].drop(columns=[c for c in ("baseDate", "Close", "sess") if c in srcs[0][1].columns])
-            note += (f"{srcs[0][0]} 시총 · 대조(3% 이내) " + ", ".join(f"{c[0]} {c[1]:.1%}({c[2]}종)" for c in checks)
-                     if checks else f"{srcs[0][0]} 단독(대조 소스 없음)")
+            note += (f"{srcs[0][0]} 시총 · 대조 " + ", ".join(f"{c[0]} 일치 {c[1]:.1%}({c[2]}종)" for c in checks)
+                     if checks else f"{srcs[0][0]} 단독(대조 소스 실패)")
     if out is None and fl is not None and pd.to_numeric(fl.get("Marcap"), errors="coerce").notna().sum() > 500:
-        out = fl.drop(columns=["Volume"], errors="ignore")      # 하루치 거래량 사전 거르기 방지
-        note += " → KRX 시세표(FDR) — 기준일 실측 소스 모두 실패"
+        out, note = fl, (note + " → " if note else "") + "KRX 시세표(FDR) 폴백"
         fl = None
     if out is None:
         LISTING_LOG.append(f"{mkt} 시총 조회 실패({note or '모든 소스 실패'})")
