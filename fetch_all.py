@@ -437,8 +437,15 @@ try:
         _of["disagree"] += _of2["disagree"]; _of["fail"] += _of2["fail"]
     for _t, _b in _of["bars"].items():
         OFFICIAL[_t] = {r["date"]: r for r in _b}
+    _kx = dict(_of.get("krx") or {})
+    if _miss and (_of2.get("krx") or {}).get("checked"):
+        for _k in ("checked", "agree"):
+            _kx[_k] = _kx.get(_k, 0) + _of2["krx"][_k]
+        for _k in ("fixed", "added"):
+            _kx[_k] = (_kx.get(_k) or []) + _of2["krx"][_k]
     OFFSTAT["meta"] = {k: _of[k] for k in ("checked", "agree")} | {"disagree": _of["disagree"][:5], "fail": _of["fail"][:5],
-                                                                  "n": len(OFFICIAL), "sec": round(_time.time() - _t0)}
+                                                                  "n": len(OFFICIAL), "sec": round(_time.time() - _t0),
+                                                                  "krx": _kx}
 except Exception as _e:
     OFFSTAT["meta"] = {"err": str(_e)}
 prefetch(list(UKR.values()) + list(UUS.values()))
@@ -991,7 +998,12 @@ else:
                   f"<b>반환</b>: 대조 {OFFSTAT['bars']:,}봉 중 불일치 {OFFSTAT['fixed']:,}봉({len(OFFSTAT['tick'])}종)"
                   + (f" — 예: {' · '.join(OFFSTAT['ex'])}" if OFFSTAT['ex'] else "") + ". "
                   f"<b>대체</b>: " + ("불일치 봉만 종가를 공식값으로 정정. " if OFFSTAT['fixed'] else "불필요 — 야후 = 공식 종가. ")
-                  + "※ 포털 일별 «종가»는 넥스트레이드 시간외(~20:00) 최종가라 쓰지 않는다. 최신일(당일) 종가는 다음 날 체인으로 사후 검증된다."})
+                  + "※ 포털 일별 «종가»는 넥스트레이드 시간외(~20:00) 최종가라 쓰지 않는다. "
+                  + ((lambda k: f"★KRX Open API(한국거래소 공식) 기준일 정규장 종가 {k.get('checked', 0)}종 대조 — 일치 {k.get('agree', 0)} · "
+                               f"정정 {len(k.get('fixed') or [])} · 추가 {len(k.get('added') or [])}"
+                               + (f"(예: {' · '.join((k.get('fixed') or [])[:3])})" if k.get('fixed') else "") + ".")
+                     (_m["krx"]) if (_m.get("krx") or {}).get("checked") else
+                     f"KRX Open API 기준일 종가 미사용({(_m.get('krx') or {}).get('err') or '미게시'}) — 최신일 종가는 다음 날 체인으로 사후 검증된다.")})
 
 _seen, _fx = set(), []
 for _e in FIXLOG:
@@ -1006,7 +1018,7 @@ print(f"■ 기준일 {OUT['asof']} · 코스피 {OUT['kospi']['close']:,.2f} ({
 b = mac["비트코인"]
 print(f"■ BTC ${b['close']:,.0f} ({b['chg_pct']:+.2f}%) · 6만$ 대비 {(b['close']/C.BTC_ALERT-1)*100:+.1f}% "
       f"· 고점 대비 {(b['close']/b['hi252']-1)*100:+.1f}%  → {'경보 아님' if b['close']>C.BTC_ALERT else '★유동성 경보★'}")
-print(f"■ 원/달러 {mac['원/달러']['close']:,.2f} · VIX {mac['VIX']['close']:.2f}/{mac['VIX3M']['close']:.2f}")
+print("■ " + " · ".join(f"{k} {(mac.get(k) or {}).get('close', float('nan')):,.2f}" for k in ("원/달러", "VIX", "VIX3M")))   # ★v72 값이 비어도 멈추지 않는다
 for k, v in fred.items():
     print(f"■ {k}: {v.get('val')} ({v.get('date')})" if "val" in v else f"■ {k}: 실패")
 if not QUIET:

@@ -11,6 +11,8 @@ export YF_CONC="${YF_CONC:-8}" YF_MIN_GAP="${YF_MIN_GAP:-0.08}"
 export YF_ASOF="$D"
 export YF_US_CUT="${YF_US_CUT:-$(python3 asof.py uscut 2>/dev/null)}"   # 간밤 US 절단일(휴장일 저녁 대응)
 t0=$(date +%s)
+rm -f _altsrc_log.json _yahoo_down                                           # ★v72 이번 회차 야후 대체 경로 기록만 남긴다
+python3 src_check.py "$D" "$YF_US_CUT" || echo "⚠ 소스 점검 실행 실패(수집은 계속)"   # ★v72 수집 전 소스 점검(약 10초)
 python3 fetch_kr_extra.py xcheck "$D"
 python3 fetch_kr_extra.py collect "$D" > _extra.log 2>&1 &
 EXP=$!
@@ -25,4 +27,5 @@ python3 fetch_kr_extra.py merge
 python3 mkchart.py;          t2=$(date +%s); echo "⏱ mkchart  $((t2-t1))s"
 python3 prefill.py "$MODE"
 python3 facts.py;            t3=$(date +%s); echo "⏱ prefill+facts $((t3-t2))s"
+[ -f _altsrc_log.json ] && python3 -c "import json;L=json.load(open('_altsrc_log.json'));ok=sum(1 for a in L if a['bars']);print(f'⚠ 야후 대체 경로 사용 {len(L)}건(성공 {ok}) — §8 기록')" || true
 echo "✅ 수집 완료 총 $((t3-t0))s — 다음: me_*.json 작성(병렬) → bash run_finish.sh $D"

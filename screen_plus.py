@@ -54,9 +54,102 @@ COND_TXT = {
 # ════════════════════════════════════════════════════════════
 # 1) 유니버스 — KRX 종목 시세표(시총 순) · 7일 캐시 폴백
 # ════════════════════════════════════════════════════════════
-def _listing(mkt):
+LISTING_LOG = []          # ★2026-12-04 시총 소스·교차검증 기록(§8·로그용)
+
+
+def _expected_asof():
+    """시총 기준일 = 데이터 기준일 D(직전 완료 세션). run_collect가 YF_ASOF를 내보낸다."""
+    d = os.environ.get("YF_ASOF")
+    if d:
+        return d
+    try:
+        import subprocess
+        return subprocess.run([sys.executable, os.path.join(HERE, "asof.py"), "마감"], capture_output=True,
+                              text=True, timeout=30).stdout.strip().splitlines()[-1]
+    except Exception:
+        return None
+
+
+def _get_json(url, headers, tries=3):
+    import requests
+    for i in range(tries):
+        try:
+            r = requests.get(url, headers=headers, timeout=20)
+            if r.status_code == 200:
+                return r.json()
+        except Exception:
+            pass
+        time.sleep(1 + i)
+    return None
+
+
+def _pages(urls, headers):
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(8) as ex:
+        return list(ex.map(lambda u: _get_json(u, headers), urls))
+
+
+def _daum_marcap(mkt):
+    """다음 금융 시가총액 순위 — 전 종목(ETF 포함) · baseDate(시총 기준 세션)를 명시해 준다."""
+    H = {"User-Agent": "Mozilla/5.0", "Referer": "https://finance.daum.net/domestic/marketcap"}
+    u = lambda p: (f"https://finance.daum.net/api/trend/market_capitalization?page={p}&perPage=200"
+                   f"&fieldName=marketCap&order=desc&market={mkt}&pagination=true")
+    first = _get_json(u(1), H)
+    if not first or not first.get("data"):
+        return None
+    pages = min(int(first.get("totalPages") or 1), 30)
+    js = [first] + _pages([u(p) for p in range(2, pages + 1)], H)
+    if any(not j or not j.get("data") for j in js):
+        return None
+    rows = [{"Code": str(r["symbolCode"]).lstrip("A").zfill(6), "Name": str(r["name"]),
+             "Marcap": float(r["marketCap"]), "Stocks": float(r.get("listedShareCount") or 0),
+             "baseDate": str(r.get("baseDate"))} for j in js for r in j["data"]]
+    return pd.DataFrame(rows).drop_duplicates("Code") if rows else None
+
+
+def _naver_session(local_date, status):
+    """네이버 시세가 가리키는 세션: 장 시작 전(PREOPEN)에는 localTradedAt이 오늘이지만 가격은 직전 세션 종가다."""
+    try:
+        import asof as _A
+        d = dt.date.fromisoformat(local_date)
+        if status == "PREOPEN" or not _A.is_trading(d):
+            return _A.prev_trading(d).isoformat() if status == "PREOPEN" else local_date
+        return local_date
+    except Exception:
+        return local_date
+
+
+def _naver_marcap(mkt):
+    """네이버 증권 시가총액 순위 — 시총 = 직전 정규장 종가(closePrice) × 상장주식수. 개별 주식만(ETF·ETN 제외)."""
+    H = {"User-Agent": "Mozilla/5.0"}
+    u = lambda p: f"https://m.stock.naver.com/api/stocks/marketValue/{mkt}?page={p}&pageSize=100"
+    first = _get_json(u(1), H)
+    if not first or not first.get("stocks"):
+        return None
+    pages = min(-(-int(first.get("totalCount") or 100) // 100), 40)
+    js = [first] + _pages([u(p) for p in range(2, pages + 1)], H)
+    if any(not j or "stocks" not in j for j in js):
+        return None
+    rows = []
+    for j in js:
+        for r in j["stocks"]:
+            if r.get("stockEndType") != "stock":
+                continue
+            try:
+                ld = str(r.get("localTradedAt", ""))[:10]
+                st = str(r.get("marketStatus", ""))
+                rows.append({"Code": str(r["itemCode"]).zfill(6), "Name": str(r["stockName"]),
+                             "Marcap": float(r["marketValueRaw"]), "Close": float(r["closePriceRaw"]),
+                             "sess": _naver_session(ld, st)})
+            except Exception:
+                continue
+    return pd.DataFrame(rows).drop_duplicates("Code") if rows else None
+
+
+def _fdr_listing(mkt):
+    """KRX 시세표(FDR) — 관리·투자주의환기 구분(Dept)·거래량 보조용. 장 시작 전에는 시총·가격이 비어 있다."""
     import FinanceDataReader as fdr
-    for i in range(6):
+    for i in range(3):
         try:
             d = fdr.StockListing(mkt)
             if d is not None and len(d) > 500:
@@ -67,6 +160,92 @@ def _listing(mkt):
     return None
 
 
+def _listing(mkt):
+    """★2026-12-04 시총 순위 정본 = «기준일 D 시가총액» 실측(지난 스냅샷 대체 금지).
+      1차 다음(baseDate = D 확인) × 2차 네이버(D 종가 × 상장주식수) 교차검증 → 두 소스가 맞아야 쓴다.
+      KRX 시세표(FDR)는 시총이 채워져 있고 다른 소스가 모두 실패할 때만 쓰며, Dept(관리 표시)는 항상 병합한다.
+      → DataFrame[Code, Name, Marcap, Stocks, Dept?, Volume?]"""
+    D = _expected_asof()
+    cache = os.path.join(HERE, f"_listing_{mkt}_{D}.pkl")
+    if D and os.path.exists(cache):                            # 같은 기준일 D의 실측 결과만 재사용(회차 안 중복 조회 방지)
+        try:
+            out = pd.read_pickle(cache)
+            if out.attrs.get("asof") == D:
+                LISTING_LOG.append(f"{mkt} 시총: {out.attrs.get('source')}")
+                return out
+        except Exception:
+            pass
+    dm, nv, fl = _daum_marcap(mkt), _naver_marcap(mkt), _fdr_listing(mkt)
+    nv_note, nv_codes = "", (set(nv["Code"]) if nv is not None else None)   # 네이버 = 개별 주식 코드 목록(ETF 제외)
+    if nv is not None and D:
+        ss = sorted(set(nv["sess"]))
+        if ss != [D]:
+            nv_note = f"네이버 세션 {ss} ≠ 기준일 {D} — 네이버 대조 제외 · "
+            nv = None
+    stock_codes = nv_codes if nv_codes and len(nv_codes) > 500 else (
+        set(fl["Code"].astype(str).str.zfill(6)) if fl is not None else None)
+    if dm is not None and stock_codes:                         # 다음 목록엔 ETF·ETN이 섞여 있다 → 개별 주식만
+        dm = dm[dm["Code"].isin(stock_codes)].reset_index(drop=True)
+    out, note = None, nv_note
+    if dm is not None and len(dm) > 500:
+        bd = sorted(set(dm["baseDate"]))
+        if D and bd != [D]:
+            note += f"다음 baseDate {bd} ≠ 기준일 {D} — 다음 시총 사용 안 함 · "
+            dm = None
+    # ★v72 KRX Open API(한국거래소 공식, 기준일 D 확정치) — 게시돼 있으면 1순위, 다음·네이버는 대조
+    kx = None
+    try:
+        import krx_api
+        t = krx_api.stock_table(D, mkt) if D else None
+        if t:
+            kx = pd.DataFrame([{"Code": c, "Name": v["name"], "Marcap": v["marcap"], "Stocks": v["shares"]}
+                               for c, v in t.items() if v.get("marcap")])   # 거래량은 넣지 않는다(하루치로 사전 거르기 하면 후보가 빠진다)
+    except Exception:
+        kx = None
+
+    def _agree(a, b):
+        m = a[["Code", "Marcap"]].merge(b[["Code", "Marcap"]].rename(columns={"Marcap": "M2"}), on="Code", how="inner")
+        return (float(((m["Marcap"] - m["M2"]).abs() <= m["M2"].abs() * 0.01).mean()) if len(m) else 0.0), len(m)
+
+    srcs = [(n, s) for n, s in (("KRX 공식", kx), (f"다음(baseDate {D})", dm), ("네이버", nv)) if s is not None and len(s) > 500]
+    if srcs:
+        checks = [(n2, *_agree(srcs[0][1], s2)) for n2, s2 in srcs[1:]]
+        ok = [c for c in checks if c[1] >= 0.90]
+        if checks and not ok and len(srcs) >= 3 and _agree(srcs[1][1], srcs[2][1])[0] >= 0.90:
+            srcs = srcs[1:]                                    # 1순위만 홀로 다르면 나머지 둘(서로 일치)을 쓴다
+            checks = [(srcs[1][0], *_agree(srcs[0][1], srcs[1][1]))]
+            ok = checks
+            note += "KRX가 다음·네이버와 불일치 → 다음·네이버 채택 · "
+        if checks and not ok:
+            note += f"{srcs[0][0]} 시총이 대조 소스와 불일치({', '.join(f'{c[0]} {c[1]:.1%}' for c in checks)}) — 사용 안 함"
+        else:
+            out = srcs[0][1].drop(columns=[c for c in ("baseDate", "Close", "sess") if c in srcs[0][1].columns])
+            note += (f"{srcs[0][0]} 시총 · 대조 " + ", ".join(f"{c[0]} 일치 {c[1]:.1%}({c[2]}종)" for c in checks)
+                     if checks else f"{srcs[0][0]} 단독(대조 소스 실패)")
+    if out is None and fl is not None and pd.to_numeric(fl.get("Marcap"), errors="coerce").notna().sum() > 500:
+        out, note = fl, "KRX 시세표(FDR) — 다음·네이버 실패"
+        fl = None
+    if out is None:
+        LISTING_LOG.append(f"{mkt} 시총 조회 실패({note or '모든 소스 실패'})")
+        print(f"[listing] {mkt} 시총 조회 실패 — {note}", file=sys.stderr)
+        return None
+    if fl is not None:                                         # 관리·투자주의환기 표시 · 거래량(채워진 경우만)
+        fl = fl.copy()
+        fl["Code"] = fl["Code"].astype(str).str.zfill(6)
+        keep = ["Code"] + [c for c in ("Dept", "MarketId") if c in fl.columns]
+        # ★v72 시세표 거래량(장중 스냅샷·다른 날 값일 수 있음)으로 사전 거르기 하지 않는다 — 넓은 풀은 20일 평균으로만 판정
+        out = out.merge(fl[keep], on="Code", how="left")
+    out.attrs["source"] = note
+    out.attrs["asof"] = D
+    try:
+        out.to_pickle(cache + ".tmp"); os.replace(cache + ".tmp", cache)   # 원자적 쓰기(병렬 프로세스)
+    except Exception:
+        pass
+    LISTING_LOG.append(f"{mkt} 시총: {note}")
+    print(f"[listing] {mkt} {len(out)}종 — {note}", file=sys.stderr)
+    return out
+
+
 def _clean(d):
     d = d.copy()
     d["Code"] = d["Code"].astype(str).str.zfill(6)
@@ -75,27 +254,25 @@ def _clean(d):
     if "Dept" in d.columns:
         bad |= d["Dept"].astype(str).str.contains("SPAC", na=False)
     d = d[~bad].dropna(subset=["Marcap"])
-    d = d.drop_duplicates("Code")
     return d.sort_values("Marcap", ascending=False)
 
 
 def universe(log):
-    """★v72: KRX 시세표 단일 소스 → kr_listing 다중 소스(KRX → 다음 → 네이버 → 주식수×종가) + 교차검증."""
-    import kr_listing as KL
-    out, srcs = {}, []
+    out = {}
     for mkt, sfx in (("KOSPI", ".KS"), ("KOSDAQ", ".KQ")):
-        d, s = KL.listing(mkt, log, top=TOP_N, clean=_clean)
-        if d is None or len(d) == 0:
-            log.append(f"{mkt} 시총 소스 전부 실패 → 캐시 폴백")
+        d = _listing(mkt)
+        if d is None:
             continue
-        d = d.head(TOP_N)
+        d = _clean(d).head(TOP_N)
         out[mkt] = [{"name": str(r["Name"]), "code": r["Code"], "sym": r["Code"] + sfx,
                      "marcap": float(r["Marcap"])} for _, r in d.iterrows()]
-        srcs.append(s)
-        log.append(f"{mkt} 시총 상위 {len(out[mkt])}종(컷 {out[mkt][-1]['marcap']/1e12:.2f}조) — 소스 {s}")
+        if not out[mkt]:
+            out.pop(mkt)
+            continue
+        log.append(f"{mkt} 시총 상위 {len(out[mkt])}종(컷 {out[mkt][-1]['marcap']/1e12:.2f}조) — {d.attrs.get('source') or '시총 실측'}")
     if len(out) == 2:
         json.dump({"date": dt.date.today().isoformat(), "u": out}, open(UNIV_CACHE, "w"), ensure_ascii=False)
-        return out, "+".join(dict.fromkeys(srcs))
+        return out, "krx"
     if os.path.exists(UNIV_CACHE):
         c = json.load(open(UNIV_CACHE))
         age = (dt.date.today() - dt.date.fromisoformat(c["date"])).days

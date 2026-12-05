@@ -28,18 +28,19 @@ US_EXTRA = [
 
 
 def _kospi_top(n, log):
-    """★v72: KRX 시세표(fdr) 단일 소스 → kr_listing 다중 소스(KRX → 다음 → 네이버 → 주식수×종가) + 교차검증."""
-    import kr_listing as KL
-    def _clean(d):
-        nm = d["Name"].astype(str)
-        d = d[~nm.str.contains(r"(?:우$|우B$|[0-9]우$|우선주|스팩|리츠|리서치)", regex=True, na=False)]
-        return d.dropna(subset=["Marcap"]).drop_duplicates("Code").sort_values("Marcap", ascending=False)
-    d, s = KL.listing("KOSPI", log, top=n, clean=_clean)
-    if d is None or len(d) == 0:
-        raise RuntimeError("KOSPI 시총 소스 전부 실패(KRX·다음·네이버·재구성)")
-    d = d.head(n)
+    import pandas as pd
+    import screen_plus as SP                 # ★2026-12-04 시총 = 기준일 D 실측(다음 baseDate × 네이버 교차검증) — 돌파 레이더와 같은 경로
+    d = SP._listing("KOSPI")
+    if d is None or pd.to_numeric(d["Marcap"], errors="coerce").notna().sum() < 500:
+        raise RuntimeError("KOSPI 시총 조회 실패(다음·네이버·KRX 시세표)")
+    d = d.copy()
+    d["Marcap"] = pd.to_numeric(d["Marcap"], errors="coerce")
+    pat = r"(?:우$|우B$|[0-9]우$|우선주)"       # 우선주는 본주와 중복이므로 제외
+    d = d[~d["Name"].astype(str).str.contains(pat, regex=True, na=False)]
+    d = d[~d["Name"].astype(str).str.contains(r"(?:스팩|리츠|리서치)", regex=True, na=False)]
+    d = d.dropna(subset=["Marcap"]).sort_values("Marcap", ascending=False).head(n)
     out = {str(r["Name"]): f"{str(r['Code']).zfill(6)}.KS" for _, r in d.iterrows()}
-    log.append(f"KOSPI 시총 상위 {len(out)}종 확보(컷 {float(d['Marcap'].iloc[-1])/1e12:.2f}조 · 소스 {s})")
+    log.append(f"KOSPI 시총 상위 {len(out)}종 확보(컷 {float(d['Marcap'].iloc[-1])/1e12:.2f}조)")
     return out
 
 
@@ -76,6 +77,11 @@ def _us_top(n, log):
         raise RuntimeError("S&P500 리스팅 실패(4회)")
     pool = list(dict.fromkeys(syms + US_EXTRA))
     liq = {}
+    try:                                           # ★v72 병렬 캐시 워밍(값 불변 · 순서만 병렬 — 야후 대체 경로일 때 특히 필요)
+        import yf_adapter as _Y
+        _Y.prefetch_many([(s.replace(".", "-"), "2mo", "1d") for s in pool])
+    except Exception:
+        pass
     for s in pool:
         t = s.replace(".", "-")               # BRK.B → BRK-B (야후 표기)
         try:

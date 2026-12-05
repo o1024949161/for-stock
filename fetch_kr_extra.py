@@ -82,22 +82,53 @@ def daum_index_days(mkt, n=25):
 def cmd_xcheck(D):
     out = {"_README": "★v62 지수 이중소스 대조 — 네이버 금융(OHLC) × 다음 금융(종가) 자동 수집. "
                       "두 포털 모두 한국거래소 확정치를 싣는다. 종가가 0.05% 넘게 어긋나면 실패로 기록한다.",
-           "asof": D, "source": "네이버 금융 지수 일별시세 × 다음 금융 지수 일별(자동 교차검증)",
+           "asof": D, "source": "네이버 금융 지수 일별시세 × 다음 금융 지수 일별 × KRX Open API(한국거래소 공식, 게시 시)",
            "fetched": dt.datetime.now().isoformat(timespec="seconds"), "bars": {}, "macro": {}, "agree": {}}
     ok_all = True
+    try:
+        import krx_api
+    except Exception:
+        krx_api = None
     for tk, nv_code, dm in (("^KS11", "KOSPI", "KOSPI"), ("^KQ11", "KOSDAQ", "KOSDAQ")):
-        nb = [b for b in naver_index_bars(nv_code, 10) if b["date"] <= D]
-        db = {b["date"]: b["close"] for b in daum_index_days(dm, 12)}
+        try:
+            nb = [b for b in naver_index_bars(nv_code, 10) if b["date"] <= D]
+        except Exception as e:
+            nb = []
+            print(f"   ⚠ {tk} 네이버 지수 실패: {e}")
+        try:
+            db = {b["date"]: b["close"] for b in daum_index_days(dm, 12)}
+        except Exception as e:
+            db = {}
+            print(f"   ⚠ {tk} 다음 지수 실패: {e}")
+        # ★v72 KRX Open API(한국거래소 공식) — 기준일 D 확정 종가. 게시돼 있으면 세 번째 대조 소스이자 최종 기준.
+        kx = krx_api.index_close(D, nv_code) if krx_api else None
         rows, bad = [], []
         for b in nb[:5]:
             dc = db.get(b["date"])
+            if b["date"] == D and kx and abs(kx["close"] / b["close"] - 1) <= 0.0005:
+                rows.append(b)                                  # 네이버 = KRX 공식 → 다음이 없거나 달라도 채택
+                if dc is None or abs(dc / b["close"] - 1) > 0.0005:
+                    bad.append(f'{b["date"]} 다음 {dc} 불일치(네이버 {b["close"]:,.2f} = KRX {kx["close"]:,.2f} — KRX 기준 채택)')
+                continue
             if dc is None or abs(dc / b["close"] - 1) > 0.0005:
                 bad.append(f'{b["date"]} 네이버 {b["close"]:,.2f} / 다음 {dc}')
                 continue
             rows.append(b)
+        if kx and not any(r["date"] == D for r in rows):        # 포털 둘 다 D 봉이 없거나 어긋남 → KRX 공식 봉으로 채운다
+            rows.append({"date": D, "close": kx["close"], "open": kx["open"], "high": kx["high"], "low": kx["low"]})
+            bad = [x for x in bad if not x.startswith(D)] + [f"{D} 포털 대조 실패 → KRX 공식 종가 {kx['close']:,.2f} 사용"]
         rows.sort(key=lambda r: r["date"])
         out["bars"][tk] = rows
-        out["agree"][tk] = {"n": len(rows), "bad": bad}
+        krx_ok = None
+        if kx:
+            dr = [r for r in rows if r["date"] == D]
+            krx_ok = bool(dr) and abs(dr[0]["close"] / kx["close"] - 1) <= 0.0005
+        out["agree"][tk] = {"n": len(rows), "bad": [x for x in bad if "KRX 기준 채택" not in x and "KRX 공식 종가" not in x],
+                            "notes": [x for x in bad if "KRX" in x],
+                            "krx": kx["close"] if kx else None, "krx_ok": krx_ok,
+                            "krx_err": None if kx else (krx_api.LAST_ERR.get("kospi_idx" if nv_code == "KOSPI" else "kosdaq_idx")
+                                                         if krx_api else "모듈 없음")}
+        bad = out["agree"][tk]["bad"]
         if not rows or rows[-1]["date"] != D:
             ok_all = False
         if bad:
@@ -213,6 +244,32 @@ def kr_official(tickers, D, n=60):
             else:
                 out["agree"] += 1
             out["bars"][t] = sorted(rows, key=lambda r: r["date"], reverse=True)
+    # ★v72 KRX Open API 정규장 종가(한국거래소 공식) — 기준일 D 봉의 최종 기준. 포털 체인이 실패한 종목도 D 종가를 채운다.
+    out["krx"] = {"checked": 0, "agree": 0, "fixed": [], "added": [], "err": None}
+    try:
+        import krx_api
+        for t in (codes if not D.startswith("9999") else []):
+            k = krx_api.close_of(t.split(".")[0], D)
+            if k is None:
+                continue
+            out["krx"]["checked"] += 1
+            rows = out["bars"].setdefault(t, [])
+            hit = [r for r in rows if r["date"] == D]
+            if hit:
+                if abs(hit[0]["close"] / k - 1) > 0.0005:
+                    out["krx"]["fixed"].append(f"{t} 포털 {hit[0]['close']:,.0f}→KRX {k:,.0f}")
+                    hit[0]["close"] = k
+                else:
+                    out["krx"]["agree"] += 1
+            else:
+                rows.insert(0, {"date": D, "close": k})
+                out["krx"]["added"].append(t)
+                if t in out["fail"]:
+                    out["fail"].remove(t)
+        if not out["krx"]["checked"]:
+            out["krx"]["err"] = "; ".join(f"{k}: {v}" for k, v in krx_api.LAST_ERR.items()) or "D 미게시"
+    except Exception as e:
+        out["krx"]["err"] = str(e)[:120]
     return out
 
 
@@ -342,6 +399,20 @@ def naver_bond(code, n=10):
             for r in j["result"]]
 
 
+ECOS_KEY = os.environ.get("ECOS_API_KEY", "sample")   # 한국은행 ECOS — 기본 «sample» 키(1회 10행 이내), 개인 키를 넣으면 제한 완화
+
+
+def ecos_kr3y(D, n=10):
+    """한국은행 ECOS 817Y002(시장금리 일별) 010200000(국고채 3년) → 최신→과거 [{'date','close'}]."""
+    end = dt.date.fromisoformat(D)
+    st = end - dt.timedelta(days=11)          # sample 키는 1회 10행 — 영업일 10일 안쪽으로 요청
+    j = _get(f"https://ecos.bok.or.kr/api/StatisticSearch/{ECOS_KEY}/json/kr/1/{n}/817Y002/D/"
+             f"{st:%Y%m%d}/{end:%Y%m%d}/010200000", timeout=15)
+    rows = ((j or {}).get("StatisticSearch") or {}).get("row") or []
+    out = [{"date": f"{r['TIME'][:4]}-{r['TIME'][4:6]}-{r['TIME'][6:]}", "close": float(r["DATA_VALUE"])} for r in rows]
+    return sorted(out, key=lambda r: r["date"], reverse=True)
+
+
 def fred(fid):
     """FRED CSV — urllib는 이 사이트에서 응답 대기로 멈춘 사례가 있어 fetch_all과 같은 curl 경로를 쓴다.
     최근 70일만 받는다(cosd) — 전체 이력(수십 년) 다운로드 낭비 제거."""
@@ -430,16 +501,40 @@ def collect_rates(D, us_cut):
                     f"TIPS 실측 {out['real10']['date']} {out['real10']['val']:.2f}%. <b>대체</b>: 표에는 TIPS 실측(날짜 병기)과 당일 추정을 함께 적는다.")
     except Exception:
         pass
-    # 국고채 3년 — 네이버 단일
+    # 국고채 3년 — ★v72 네이버 1차 × 한국은행 ECOS(817Y002 시장금리 일별 · 국고채 3년) 대조 · 네이버 실패 시 ECOS로 대체
+    nvr, ecr = None, None
     try:
-        rows = [r for r in naver_bond("KR3YT=RR", 10) if r["date"] <= D]
-        out["kr3y"] = {"date": rows[0]["date"], "val": rows[0]["close"], "prev": rows[1]["close"],
-                       "chg_bp": round((rows[0]["close"] - rows[1]["close"]) * 100, 1),
-                       "src": "네이버 금융(KR3YT=RR) · 단일 소스"}
-        if rows[0]["date"] != D:
-            log("국고채 3년물", "지연값", f"<b>시도</b>: 네이버 KR3YT. <b>반환</b>: 최신 {rows[0]['date']}. <b>대체</b>: 날짜 병기.")
+        nvr = [r for r in naver_bond("KR3YT=RR", 10) if r["date"] <= D]
     except Exception as e:
-        log("국고채 3년물", "실패", f"<b>시도</b>: 네이버 KR3YT. <b>반환</b>: {e}. <b>대체</b>: 생략.")
+        log("국고채 3년물(네이버)", "실패", f"<b>시도</b>: 네이버 KR3YT. <b>반환</b>: {e}. <b>대체</b>: 한국은행 ECOS.")
+    try:
+        ecr = ecos_kr3y(D)
+    except Exception as e:
+        log("국고채 3년물(ECOS)", "실패", f"<b>시도</b>: 한국은행 ECOS 817Y002. <b>반환</b>: {e}. <b>대체</b>: 네이버 단일 소스.")
+    rows = nvr if nvr and len(nvr) >= 2 else ecr
+    if rows and len(rows) >= 2:
+        src = "네이버 금융(KR3YT=RR)" if rows is nvr else "한국은행 ECOS(국고채 3년, 시장금리 일별)"
+        out["kr3y"] = {"date": rows[0]["date"], "val": rows[0]["close"], "prev": rows[1]["close"],
+                       "chg_bp": round((rows[0]["close"] - rows[1]["close"]) * 100, 1), "src": src}
+        if nvr and ecr:
+            em = {r["date"]: r["close"] for r in ecr}
+            ev = em.get(nvr[0]["date"])
+            if ev is not None:
+                diff = (nvr[0]["close"] - ev) * 100
+                ok = abs(diff) <= 3
+                out["kr3y"]["src"] += " × 한국은행 ECOS 대조"
+                log("국고채 3년 이중소스 대조", "정상" if ok else "경고",
+                    f"<b>시도</b>: 네이버 KR3YT × 한국은행 ECOS {nvr[0]['date']}. <b>반환</b>: {nvr[0]['close']:.3f}% vs {ev:.3f}%"
+                    f"(차이 {diff:+.1f}bp). <b>대체</b>: {'불필요' if ok else '방향만 해석'}(표기값 = 네이버).")
+            else:
+                log("국고채 3년 이중소스 대조", "지연값",
+                    f"<b>시도</b>: 네이버 × ECOS. <b>반환</b>: ECOS에 {nvr[0]['date']} 값 미게시(최신 {ecr[0]['date']}). <b>대체</b>: 네이버 단일 표기.")
+        elif rows is ecr:
+            log("국고채 3년물", "보정(대체 소스)", f"<b>시도</b>: 네이버 실패. <b>반환</b>: ECOS {ecr[0]['date']} {ecr[0]['close']:.3f}%. <b>대체</b>: ECOS 값 표기.")
+        if rows[0]["date"] != D:
+            log("국고채 3년물", "지연값", f"<b>시도</b>: {src}. <b>반환</b>: 최신 {rows[0]['date']}. <b>대체</b>: 날짜 병기.")
+    else:
+        log("국고채 3년물", "실패", "<b>시도</b>: 네이버 KR3YT · 한국은행 ECOS. <b>반환</b>: 둘 다 실패. <b>대체</b>: 생략.")
     return out
 
 
@@ -647,6 +742,32 @@ def cmd_merge():
                         break
                 except Exception:
                     continue
+    # ★v72 야후 대체 경로 사용 기록 · 수집 전 소스 점검 결과 → §8
+    try:
+        al = json.load(open("_altsrc_log.json", encoding="utf-8")) if os.path.exists("_altsrc_log.json") else []
+    except Exception:
+        al = []
+    if al:
+        ok = [a for a in al if a.get("bars")]
+        miss = [a for a in al if not a.get("bars")]
+        by = {}
+        for a in ok:
+            by.setdefault(a["src"].split(" · ")[0], [])
+            if a["symbol"] not in by[a["src"].split(" · ")[0]]: by[a["src"].split(" · ")[0]].append(a["symbol"])
+        L.append({"item": "야후 대체 경로 사용", "kind": "보정(대체 소스)" if ok else "실패",
+                  "detail": f"<b>시도</b>: 야후 v8 일봉 {len(al)}건 실패/빈 응답(사유 예: {al[0]['why']}). "
+                            f"<b>반환</b>: 대체 경로 성공 {len(ok)}건 — " + " · ".join(f"{k} {len(v)}종(예 {', '.join(v[:3])})" for k, v in by.items())
+                            + (f" / 대체 실패 {len(miss)}건({', '.join(a['symbol'] for a in miss[:6])})" if miss else "")
+                            + ". <b>대체</b>: 국내 최신 봉은 KRX 정규장 종가(없으면 다음 정규장)로 정정 · 미국 종목은 나스닥 공식 종가."})
+    try:
+        sh = json.load(open("src_health.json", encoding="utf-8"))
+        bad = [r for r in sh.get("rows", []) if r["status"] != "정상"]
+        L.append({"item": "수집 전 소스 점검", "kind": "정상" if not bad else "경고",
+                  "detail": f"<b>시도</b>: {len(sh.get('rows', []))}개 소스 응답·기준일 확인({sh.get('at')}). "
+                            f"<b>반환</b>: " + ("모두 정상" if not bad else " · ".join(f"{r['name']} {r['status']}({r['note']})" for r in bad[:8]))
+                            + ". <b>대체</b>: " + ("불필요." if not bad else "실패 소스는 해당 항목의 대체·대조 경로로 진행.")})
+    except Exception:
+        pass
     ex["log8"] = L
     D["extra"] = ex
     for l in L: l["src"] = "extra"                 # ★v67 merge 재실행 시 이전 병합분을 지우고 다시 넣는다(중복·낡은 실패 기록 방지)

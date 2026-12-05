@@ -61,8 +61,37 @@ def _cpath(symbol, rng, interval):
     return os.path.join(_CDIR, f"{h}.pkl")
 
 
+# ★v72 야후 차단 감지(서킷 브레이커) — 연속 실패가 쌓이면 «야후 다운»으로 보고 바로 대체 경로로 간다.
+#   파일 표식(_yahoo_down, 30분 유효)으로 같은 회차의 다른 프로세스(screen_plus·mkchart 등)도 공유한다.
+_FAIL = [0]
+_DOWN_F = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_yahoo_down")
+_DOWN_N = 12
+
+
+def yahoo_down():
+    try:
+        return os.path.exists(_DOWN_F) and time.time() - os.path.getmtime(_DOWN_F) < 1800
+    except Exception:
+        return False
+
+
+def _note_fail(ok):
+    if ok:
+        _FAIL[0] = 0
+        return
+    _FAIL[0] += 1
+    if _FAIL[0] >= _DOWN_N and not yahoo_down():
+        try:
+            open(_DOWN_F, "w").write(time.strftime("%Y-%m-%dT%H:%M:%S"))
+            print(f"  [adapter] ⚠ 야후 연속 실패 {_FAIL[0]}회 → 이후 대체 경로 직행(30분)", file=sys.stderr)
+        except Exception:
+            pass
+
+
 def _get(url, tries=5):
     last = None
+    if yahoo_down():
+        raise RuntimeError("야후 다운 표식(연속 실패) — 대체 경로 직행")
     for i in range(tries):
         _pace()
         try:
@@ -104,9 +133,41 @@ def _chart_raw(symbol, rng="2y", interval="1d"):
     sym = urllib.request.quote(str(symbol), safe="")
     url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}"
            f"?range={r}&interval={interval}&includePrePost=false&events=div%2Csplit")
-    j = _get(url)
-    if not j or not j.get("chart", {}).get("result"):
+    # ★v72 야후 실패 → 대체 경로(alt_src) — 일봉만. YF_FORCE_ALT=1이면 야후를 건너뛴다(대체 경로 시험용).
+    why = None
+    if os.environ.get("YF_FORCE_ALT") == "1":
+        j, why = None, "시험 모드(YF_FORCE_ALT=1)"
+    else:
+        try:
+            j = _get(url)
+            if not j or not j.get("chart", {}).get("result"):
+                why = "야후 빈 응답"
+            _note_fail(True)
+        except Exception as e:
+            j, why = None, f"야후 실패: {str(e)[:80]}"
+            if "다운 표식" not in str(e):
+                _note_fail(False)
+    if why:
         df = pd.DataFrame()
+        if interval == "1d":
+            acp = cp + ".alt"                        # 대체 경로 결과 캐시(야후 실패 때만 읽는다 — 야후가 살아나면 야후 우선)
+            try:
+                import alt_src
+                if os.path.exists(acp):
+                    df, src = pickle.load(open(acp, "rb")), "캐시(대체 경로)"
+                else:
+                    df, src = alt_src.daily(symbol, rng)
+                    if df is not None and not df.empty:
+                        try:
+                            pickle.dump(df, open(acp, "wb"))
+                        except Exception:
+                            pass
+                alt_src.record(symbol, rng, why, src, len(df))
+            except Exception as e:
+                df = pd.DataFrame()
+        if df is not None and not df.empty:
+            df = df[df["Close"].notna()]
+            df["Volume"] = df["Volume"].fillna(0)
         with _MEM_LOCK:
             _MEM[key] = df
         return df.copy()
@@ -204,6 +265,8 @@ def prefetch_many(pairs, workers=None):
         todo.append((s, r, i))
     ok = 0
     w = max(1, workers or _CONC)
+    if yahoo_down() or os.environ.get("YF_FORCE_ALT") == "1":
+        w = max(w, 16)                              # ★v72 대체 경로(네이버·나스닥·KRX)는 야후 속도 제한과 무관 — 동시 수 확대
     with ThreadPoolExecutor(max_workers=w) as ex:
         futs = [ex.submit(_chart_raw, s, r, i) for (s, r, i) in todo]
         for f in futs:
