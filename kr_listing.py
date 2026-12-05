@@ -6,7 +6,12 @@ kr_listing.py — ★v72 국장 시세표·시가총액 다중 소스 (screen_pl
   돌려줘 돌파 레이더가 IndexError로 멈췄다. 단일 소스 + 7일 캐시만으로는 첫 회차·캐시 없는 클론에서 버틸 수 없다.
 
 소스(정확도 순 · 앞에서부터 «유효»한 첫 소스를 정본으로, 다음 유효 소스로 교차검증):
+  0) krxapi — ★v72.1 KRX 정보데이터시스템 OPEN API(data-dbg.krx.co.kr · AUTH_KEY) 유가/코스닥 일별매매정보
+               basDd = 기준일 D부터 거꾸로(최대 6일) — 공식 MKTCAP·LIST_SHRS·종가. 키 없으면 건너뜀
+               (KRX는 D 데이터를 D+1 오전에 올린다고 알려져 있음 → 장전 07시대에는 D-1이 잡힐 수 있어 basDd를 로그에 남긴다)
   1) krx    — FinanceDataReader KRX 시세표(공식 Marcap) · 시총 공란(ME005 등) 90% 넘으면 무효
+  1b) toss  — ★v72.1 토스증권 Open API(OAuth2 client_credentials) · /stocks/all(보통주 유니버스) ×
+               /stocks(sharesOutstanding) × /prices(lastPrice) — 200종 배치. 키 없으면 건너뜀
   2) daum   — 다음 금융 시가총액 순위 API(marketCap·listedShareCount) · ETF/ETN은 종목 마스터로 제거
   3) naver  — 네이버 증권 모바일 시가총액 순위 API(stockEndType=stock만)
   4) shares — KRX 종목 마스터의 상장주식수(Stocks, ME005여도 채워짐) × 다음/네이버 종가 — 재구성 시총
@@ -15,8 +20,25 @@ kr_listing.py — ★v72 국장 시세표·시가총액 다중 소스 (screen_pl
 반환: FDR과 같은 열(Code·Name·Marcap·Stocks·Close·Volume·Amount) + Src. Marcap 단위 = 원.
 교차검증: 상위 N 종목 집합 겹침 비율 · 공통 종목 시총 차이 중앙값 → log에 남긴다(겹침 < 90%면 경고).
 """
-import re, time, json, urllib.request
+import os, re, time, json, datetime as dt, urllib.request, urllib.parse, urllib.error
 import pandas as pd
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _secret(name):
+    """키는 공개 저장소에 두지 않는다 — 환경변수 → config.py(프로젝트 지식에서 받아 /root/w에 저장) 순."""
+    v = os.environ.get(name)
+    if v:
+        return v.strip()
+    try:
+        import importlib, sys
+        sys.path.insert(0, HERE)
+        c = importlib.import_module("config")
+        v = getattr(c, name, None)
+        return str(v).strip() if v else None
+    except Exception:
+        return None
 
 UA = {"User-Agent": "Mozilla/5.0"}
 DAUM_H = {**UA, "Referer": "https://finance.daum.net/"}
@@ -39,6 +61,138 @@ def _num(s):
         return float(str(s).replace(",", ""))
     except ValueError:
         return None
+
+
+
+# ── 0) KRX OPEN API ─────────────────────────────────────────
+KRXAPI = "https://data-dbg.krx.co.kr/svc/apis/sto/"
+KRXAPI_EP = {"KOSPI": "stk_bydd_trd", "KOSDAQ": "ksq_bydd_trd"}
+
+
+def _asof_D():
+    D = os.environ.get("YF_ASOF")
+    if D:
+        return dt.date.fromisoformat(D)
+    try:
+        import subprocess
+        out = subprocess.run(["python3", os.path.join(HERE, "asof.py"), "마감"], capture_output=True, text=True, timeout=60)
+        return dt.date.fromisoformat(out.stdout.strip().splitlines()[-1])
+    except Exception:
+        return dt.date.today() - dt.timedelta(days=1)
+
+
+def src_krxapi(mkt, back=6):
+    key = _secret("KRX_API_KEY")
+    if not key:
+        return None, "키 없음(KRX_API_KEY)"
+    D = _asof_D()
+    last_err = None
+    for i in range(back + 1):
+        d = D - dt.timedelta(days=i)
+        if d.weekday() >= 5:
+            continue
+        try:
+            j = json.loads(_get(f"{KRXAPI}{KRXAPI_EP[mkt]}?basDd={d:%Y%m%d}", {**UA, "AUTH_KEY": key}, timeout=20))
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                return None, f"인증 실패(HTTP {e.code} — 키 확인·서비스 이용신청 승인 여부)"
+            last_err = f"HTTP {e.code}"
+            continue
+        except Exception as e:
+            last_err = f"{type(e).__name__}"
+            continue
+        if str(j.get("respCode", "")) in ("401", "403"):
+            return None, f"인증 실패({j.get('respMsg')})"
+        rows = j.get("OutBlock_1") or []
+        if not rows:
+            last_err = f"basDd {d} 빈 응답"
+            continue
+        out = []
+        for x in rows:
+            c = str(x.get("ISU_SRT_CD") or x.get("ISU_CD") or "")
+            c = c[3:9] if len(c) == 12 else c[-6:]
+            out.append({"Code": c, "Name": x.get("ISU_NM") or x.get("ISU_ABBRV"), "Marcap": _num(x.get("MKTCAP")),
+                        "Stocks": _num(x.get("LIST_SHRS")), "Close": _num(x.get("TDD_CLSPRC")),
+                        "Volume": _num(x.get("ACC_TRDVOL")), "Amount": _num(x.get("ACC_TRDVAL"))})
+        df = pd.DataFrame(out, columns=COLS)
+        df.attrs["basDd"] = d.isoformat()
+        if d != D:
+            df.attrs["note"] = f"basDd {d}(기준일 {D} 미게시)"
+        return df, None
+    return None, f"데이터 없음({last_err})"
+
+
+# ── 1b) 토스증권 Open API ───────────────────────────────────
+TOSS = "https://openapi.tossinvest.com"
+_TOSS_TOKEN = {}
+
+
+def _toss_token():
+    if _TOSS_TOKEN.get("exp", 0) > time.time() + 60:
+        return _TOSS_TOKEN["tok"]
+    cid, sec = _secret("TOSS_CLIENT_ID"), _secret("TOSS_CLIENT_SECRET")
+    if not (cid and sec):
+        return None
+    body = urllib.parse.urlencode({"grant_type": "client_credentials", "client_id": cid, "client_secret": sec}).encode()
+    req = urllib.request.Request(f"{TOSS}/oauth2/token", data=body,
+                                 headers={**UA, "Content-Type": "application/x-www-form-urlencoded"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        j = json.loads(r.read())
+    _TOSS_TOKEN.update(tok=j["access_token"], exp=time.time() + int(j.get("expires_in", 600)))
+    return _TOSS_TOKEN["tok"]
+
+
+def _toss(path, **q):
+    tok = _toss_token()
+    url = f"{TOSS}{path}?" + urllib.parse.urlencode(q)
+    for i in range(4):
+        try:
+            return json.loads(_get(url, {**UA, "Authorization": f"Bearer {tok}"}, timeout=20)).get("result")
+        except urllib.error.HTTPError as e:
+            if e.code == 429:                      # 초당 한도(X-RateLimit) — 잠깐 쉬고 재시도
+                time.sleep(1.0 + i)
+                continue
+            raise
+    raise RuntimeError("토스 429 반복")
+
+
+def toss_master(mkt):
+    """토스 종목 마스터(보통주·외국주식, ETF/ETN/리츠 제외) → {code: name}."""
+    if not _toss_token():
+        return None
+    out = {}
+    for st in ("STOCK", "FOREIGN_STOCK"):
+        for x in _toss("/api/v1/stocks/all", market=mkt, securityType=st, commonShare="true") or []:
+            out[str(x["symbol"])] = x.get("name")
+    return out or None
+
+
+def src_toss(mkt):
+    try:
+        if not _toss_token():
+            return None, "키 없음(TOSS_CLIENT_ID·TOSS_CLIENT_SECRET)"
+    except urllib.error.HTTPError as e:
+        return None, f"토큰 발급 실패(HTTP {e.code})"
+    except Exception as e:
+        return None, f"토큰 발급 실패({type(e).__name__})"
+    names = toss_master(mkt)
+    if not names:
+        return None, "토스 종목 마스터 없음"
+    codes = sorted(names)
+    sh, px = {}, {}
+    for i in range(0, len(codes), 200):
+        b = ",".join(codes[i:i + 200])
+        for x in _toss("/api/v1/stocks", symbols=b) or []:
+            sh[str(x["symbol"])] = _num(x.get("sharesOutstanding"))
+        for x in _toss("/api/v1/prices", symbols=b) or []:
+            px[str(x["symbol"])] = _num(x.get("lastPrice"))
+        time.sleep(0.25)
+    rows = [{"Code": c, "Name": names[c], "Stocks": sh.get(c), "Close": px.get(c),
+             "Marcap": (sh.get(c) or 0) * (px.get(c) or 0) or None, "Volume": None, "Amount": None} for c in codes]
+    d = pd.DataFrame(rows, columns=COLS).dropna(subset=["Marcap"])
+    if len(d) < 300:
+        return None, f"토스 종목 수 부족({len(d)})"
+    return d, None
 
 
 # ── 1) KRX(FDR) ─────────────────────────────────────────────
@@ -81,7 +235,11 @@ def master_codes(mkt):
         d = _fdr(mkt)
     if d is not None:
         return set(d["Code"])
-    return None
+    try:
+        t = toss_master(mkt)                       # KRX 마스터마저 없으면 토스 마스터(보통주만)
+        return set(t) if t else None
+    except Exception:
+        return None
 
 
 # ── 2) 다음 금융 ────────────────────────────────────────────
@@ -165,7 +323,7 @@ def src_shares(mkt):
     return d[COLS], None
 
 
-SOURCES = [("krx", src_krx), ("daum", src_daum), ("naver", src_naver), ("shares", src_shares)]
+SOURCES = [("krxapi", src_krxapi), ("krx", src_krx), ("toss", src_toss), ("daum", src_daum), ("naver", src_naver), ("shares", src_shares)]
 
 
 def _xcheck(a, b, top):
@@ -193,6 +351,8 @@ def listing(mkt, log=None, top=200, clean=None):
         d = d.copy()
         d["Code"] = d["Code"].astype(str).str.zfill(6)
         d["Src"] = name
+        if d.attrs.get("note"):
+            log.append(f"{mkt} {name}: {d.attrs['note']}")
         if clean:
             d = clean(d)
         got.append((name, d))
