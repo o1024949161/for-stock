@@ -34,6 +34,15 @@ def _px(v):
 
 def _cloud(r):
     out = []
+    if "sig" in r:                        # ★v73 해당 신호 태그(20주선·20일선·이평 일제 돌파·신고가·상승률) 전부 표기
+        return "<br>".join(f'<b class="{"vg" if x in ("20주선 구름 돌파", "일봉 20일선 돌파", "주봉 20주선 돌파") else "vy"}">{x}</b>' for x in r["sig"]) or '<span class="vgr">—</span>'
+    if r.get("wt"):                       # ★v73 ② 판정 = 20주선 상승 추세 × 주봉 구름 위치
+        g = r.get("gap_wb")
+        out.append(f'<b class="vg">20주선 상승·{r["wt"]}</b>'
+                   + (f' <span style="font-size:7.8px;">(하단까지 {g*100:.1f}%)</span>' if r["wt"] == "구름 아래 임박" and g is not None else ''))
+        return "<br>".join(out)
+    if "wt" in r:
+        return '<span class="vgr">20주선 조건 미충족</span>'
     if r.get("st_d"):
         g = r.get("gap_d")
         out.append(f'<b class="{"vg" if r["st_d"] == "돌파" else "vy"}">일 {r["st_d"]}</b>'
